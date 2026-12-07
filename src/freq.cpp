@@ -569,4 +569,18 @@ Result<AllMarginResult> allmargin_tf(ArrayRef<f64> num, ArrayRef<f64> den, Alloc
     return out;
 }
 
+void default_rlocus_gains(MutArrayRef<f64> gains_out) noexcept {
+    if (gains_out.empty()) return;
+    gains_out[0] = 0.0;
+    const usize rem = gains_out.size() - 1u;
+    if (rem == 0u) return;
+    constexpr f64 a = -2.0;
+    constexpr f64 b = 3.0;
+    const f64 denom = (rem > 1u) ? as<f64>(rem - 1u) : 1.0;
+    for (usize i = 0u; i < rem; ++i) {
+        const f64 frac = as<f64>(i) / denom;
+        gains_out[i + 1u] = keel::pow(10.0, a + (b - a) * frac);
+    }
+}
+
 } // namespace stem::control

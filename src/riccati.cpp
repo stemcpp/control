@@ -1,10 +1,12 @@
 #include "stem/control.h"
 
 #include "control_internal.h"
+#include "keel/algo.h"
 #include "keel/arena.h"
 #include "keel/array.h"
 #include "keel/linalg.h"
 #include "keel/math.h"
+#include "stem/poly.h"
 
 using namespace keel;
 
@@ -361,6 +363,133 @@ Error dare(
                 g_out(i, j) = bt_xa[j * m + i];
             }
         }
+    }
+    return Error::ok();
+}
+
+namespace {
+
+Error compute_closed_loop_poles(MatRef<f64> a, MatRef<f64> b, MatRef<f64> g,
+                                MutArrayRef<c64> l_out, Allocator* alloc) {
+    const usize n = a.rows();
+    const usize m = b.cols();
+    if (l_out.size() < n) return Error{ErrorCode::InvalidArgument};
+    if (n == 0u) return Error::ok();
+
+    ArenaTemp scratch = keel::get_scratch(alloc);
+    Allocator* sa = scratch.allocator();
+    Array<f64> bg(n * n, 0.0, sa);
+    if (m > 0u) {
+        KEEL_TRY(keel::linalg::matmul(b, g, MutMatRef<f64>(bg.as_mut_ref(), n, n)));
+    }
+    Array<f64> acl(n * n, 0.0, sa);
+    const f64* a_ptr = a.data();
+    for (usize i = 0u; i < n * n; ++i) acl[i] = a_ptr[i] - bg[i];
+
+    Array<f64> cp(n + 1u, 0.0, sa);
+    KEEL_TRY(char_poly(MatRef<f64>(acl.as_ref(), n, n), cp.as_mut_ref(), sa));
+    KEEL_TRY_ASSIGN(Array<c64> rts, stem::poly::roots(cp.as_ref(), sa));
+    const usize nr = keel::min(n, rts.size());
+    for (usize i = 0u; i < nr; ++i) l_out[i] = rts[i];
+    for (usize i = nr; i < n; ++i) l_out[i] = c64(0.0, 0.0);
+
+    for (usize i = 0u; i + 1u < n; ++i) {
+        if (l_out[i].imag() < 0.0 && l_out[i + 1u].imag() > 0.0 &&
+            keel::abs(l_out[i].real() - l_out[i + 1u].real()) <=
+                1e-9 * (1.0 + keel::abs(l_out[i].real())) &&
+            keel::abs(l_out[i].imag() + l_out[i + 1u].imag()) <=
+                1e-9 * (1.0 + keel::abs(l_out[i].imag()))) {
+            keel::swap(l_out[i], l_out[i + 1u]);
+            ++i;
+        }
+    }
+    return Error::ok();
+}
+
+} // namespace
+
+Error care_with_poles(MatRef<f64> a, MatRef<f64> b, MatRef<f64> q, MatRef<f64> r,
+                      MutMatRef<f64> x_out, MutMatRef<f64> g_out, MutArrayRef<c64> l_out,
+                      Allocator* alloc) {
+    usize n = 0u, m = 0u;
+    if (!check_riccati_dims(a, b, q, r, x_out, g_out, n, m)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    if (n == 0u) return Error::ok();
+
+    ArenaTemp scratch = keel::get_scratch(alloc);
+    Allocator* sa = scratch.allocator();
+    Array<f64> q_scaled = Array<f64>::from(ArrayRef<f64>(q.data(), n * n), sa);
+    Array<f64> r_scaled = Array<f64>::from(ArrayRef<f64>(r.data(), m * m), sa);
+
+    f64 gamma = 1.0;
+    bool scaled = false;
+    if (m > 0u) {
+        const f64 q_norm = frob_norm(q_scaled.as_ref());
+        Array<f64> r_lu = r_scaled.clone(sa);
+        Array<f64> bt(m * n, 0.0, sa);
+        for (usize j = 0u; j < m; ++j) {
+            for (usize i = 0u; i < n; ++i) {
+                bt[i * m + j] = b(i, j);
+            }
+        }
+        if (!detail::solve_square_in_place(
+                 MutMatRef<f64>(r_lu.as_mut_ref(), m, m),
+                 MutMatRef<f64>(bt.as_mut_ref(), m, n), sa)
+                 .is_ok()) {
+            return Error{ErrorCode::Singular, 1}; // distinct code for singular R
+        }
+        Array<f64> gbr(n * n, 0.0, sa);
+        KEEL_TRY(keel::linalg::matmul(
+            b, MatRef<f64>(bt.as_ref(), m, n), MutMatRef<f64>(gbr.as_mut_ref(), n, n)));
+        const f64 g_norm = frob_norm(gbr.as_ref());
+        if (keel::is_finite(q_norm) && keel::is_finite(g_norm) && q_norm > 0.0 && g_norm > 0.0) {
+            const f64 candidate = keel::sqrt(q_norm / g_norm);
+            if (keel::is_finite(candidate) && (candidate > 10.0 || candidate < 0.1)) {
+                gamma = candidate;
+                const f64 inv_g = 1.0 / gamma;
+                for (usize i = 0u; i < q_scaled.size(); ++i) q_scaled[i] *= inv_g;
+                for (usize i = 0u; i < r_scaled.size(); ++i) r_scaled[i] *= inv_g;
+                scaled = true;
+            }
+        }
+        KEEL_TRY(care(a, b, MatRef<f64>(q_scaled.as_ref(), n, n),
+                      MatRef<f64>(r_scaled.as_ref(), m, m), x_out, g_out, sa));
+        if (scaled) {
+            for (usize i = 0u; i < n * n; ++i) x_out.data()[i] *= gamma;
+        }
+    }
+    if (!l_out.empty()) {
+        KEEL_TRY(compute_closed_loop_poles(a, b, g_out.as_ref(), l_out, sa));
+    }
+    return Error::ok();
+}
+
+Error dare_with_poles(MatRef<f64> a, MatRef<f64> b, MatRef<f64> q, MatRef<f64> r,
+                      MutMatRef<f64> x_out, MutMatRef<f64> g_out, MutArrayRef<c64> l_out,
+                      Allocator* alloc) {
+    usize n = 0u, m = 0u;
+    if (!check_riccati_dims(a, b, q, r, x_out, g_out, n, m)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    if (n == 0u) return Error::ok();
+
+    ArenaTemp scratch = keel::get_scratch(alloc);
+    Allocator* sa = scratch.allocator();
+    if (m > 0u) {
+        const Error st = dare(a, b, q, r, x_out, g_out, sa);
+        if (!st.is_ok()) {
+            Array<f64> r_lu = Array<f64>::from(ArrayRef<f64>(r.data(), m * m), sa);
+            Array<i32> piv(m, 0, sa);
+            if (!keel::linalg::lu_factor(MutMatRef<f64>(r_lu.as_mut_ref(), m, m), piv.as_mut_ref())
+                     .is_ok()) {
+                return Error{ErrorCode::Singular, 1}; // distinct code for singular R
+            }
+            return st;
+        }
+    }
+    if (!l_out.empty()) {
+        KEEL_TRY(compute_closed_loop_poles(a, b, g_out.as_ref(), l_out, sa));
     }
     return Error::ok();
 }

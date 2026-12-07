@@ -69,7 +69,7 @@ if(NOT TARGET keel::linalg)
     FetchContent_Declare(
         keel_linalg
         GIT_REPOSITORY https://github.com/keelcpp/linalg.git
-        GIT_TAG        87921983d5d6337fcc18d9a63deab17b8768c0d2
+        GIT_TAG        05b51415563cb4f8976b5959ddd6f218a2c1f554
     )
     FetchContent_MakeAvailable(keel_linalg)
 endif()

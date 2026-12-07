@@ -757,6 +757,37 @@ void dump_reference() {
     print_f64_vec("HINFNORM", hinf_v);
 }
 
+void test_interconnect_ss2ss_and_riccati_poles() {
+    const f64 n1[2] = {1.0, 2.0};
+    const f64 d1[2] = {1.0, 3.0};
+    const f64 n2[1] = {4.0};
+    const f64 d2[2] = {1.0, 1.0};
+    auto fb = ctl::tf_feedback(n1, d1, n2, d2, -1.0);
+    CHECK(fb.is_ok() && fb->den.size() == 3u);
+    CHECK_NEAR(fb->den[2], 3.0 + 8.0, 1e-12);
+
+    const f64 a_ss[4] = {-1.0, 0.0, 0.0, -2.0};
+    const f64 b_ss[2] = {1.0, 1.0};
+    const f64 c_ss[2] = {1.0, 2.0};
+    const f64 t_ss[4] = {2.0, 0.0, 0.0, 0.5};
+    f64 ao[4]{}, bo[2]{}, co[2]{};
+    CHECK(ctl::ss_similarity_transform(mat(a_ss, 2, 2), mat(b_ss, 2, 1), mat(c_ss, 1, 2),
+                                       mat(t_ss, 2, 2), mut_mat(ao, 2, 2), mut_mat(bo, 2, 1),
+                                       mut_mat(co, 1, 2))
+              .is_ok());
+    CHECK_NEAR(bo[0], 2.0, 1e-12);
+    CHECK_NEAR(co[0], 0.5, 1e-12);
+
+    const f64 q_ss[4] = {1000.0, 0.0, 0.0, 1000.0};
+    const f64 r_ss[1] = {0.01};
+    f64 xo[4]{}, go[2]{};
+    c64 lo[2]{};
+    CHECK(ctl::care_with_poles(mat(a_ss, 2, 2), mat(b_ss, 2, 1), mat(q_ss, 2, 2), mat(r_ss, 1, 1),
+                               mut_mat(xo, 2, 2), mut_mat(go, 1, 2), lo)
+              .is_ok());
+    CHECK(lo[0].real() < 0.0 && lo[1].real() < 0.0);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -775,6 +806,7 @@ int main(int argc, char** argv) {
     test_response_and_stepinfo();
     test_freq_margins_and_hinfnorm();
     test_hardening_regressions();
+    test_interconnect_ss2ss_and_riccati_poles();
 
     if (g_failures == 0) {
         keel::println("ALL stem::control TESTS PASSED");

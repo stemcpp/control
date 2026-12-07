@@ -129,6 +129,30 @@ enum class GramType : u8 {
     Allocator* alloc = nullptr
 );
 
+/// Symplectically scaled CARE + closed-loop poles `eig(A - B*G)` (`l_out` length `n` when non-empty).
+[[nodiscard]] Error care_with_poles(
+    MatRef<f64> a,
+    MatRef<f64> b,
+    MatRef<f64> q,
+    MatRef<f64> r,
+    MutMatRef<f64> x_out,
+    MutMatRef<f64> g_out,
+    MutArrayRef<c64> l_out,
+    Allocator* alloc = nullptr
+);
+
+/// DARE + closed-loop poles `eig(A - B*G)` (`l_out` length `n` when non-empty).
+[[nodiscard]] Error dare_with_poles(
+    MatRef<f64> a,
+    MatRef<f64> b,
+    MatRef<f64> q,
+    MatRef<f64> r,
+    MutMatRef<f64> x_out,
+    MutMatRef<f64> g_out,
+    MutArrayRef<c64> l_out,
+    Allocator* alloc = nullptr
+);
+
 // ============================================================================
 // Pole Placement (Ackermann SISO)
 // ============================================================================
@@ -220,6 +244,52 @@ struct TransferFunction {
     ArrayRef<f64> num,
     ArrayRef<f64> den,
     f64 tol = 0.0,
+    Allocator* alloc = nullptr
+);
+
+/// SISO transfer-function interconnections (`series`, `parallel`, `feedback` with `sign` = -1 or +1).
+[[nodiscard]] Result<TransferFunction> tf_series(
+    ArrayRef<f64> num1,
+    ArrayRef<f64> den1,
+    ArrayRef<f64> num2,
+    ArrayRef<f64> den2,
+    Allocator* alloc = nullptr
+);
+[[nodiscard]] Result<TransferFunction> tf_parallel(
+    ArrayRef<f64> num1,
+    ArrayRef<f64> den1,
+    ArrayRef<f64> num2,
+    ArrayRef<f64> den2,
+    Allocator* alloc = nullptr
+);
+[[nodiscard]] Result<TransferFunction> tf_feedback(
+    ArrayRef<f64> num_g,
+    ArrayRef<f64> den_g,
+    ArrayRef<f64> num_h,
+    ArrayRef<f64> den_h,
+    f64 sign = -1.0,
+    Allocator* alloc = nullptr
+);
+
+/// State-space similarity transformation: `A_new = T * A * T^{-1}`, `B_new = T * B`, `C_new = C * T^{-1}`.
+[[nodiscard]] Error ss_similarity_transform(
+    MatRef<f64> a,
+    MatRef<f64> b,
+    MatRef<f64> c,
+    MatRef<f64> t,
+    MutMatRef<f64> a_out,
+    MutMatRef<f64> b_out,
+    MutMatRef<f64> c_out,
+    Allocator* alloc = nullptr
+);
+[[nodiscard]] Error ss_similarity_transform(
+    MatRef<c64> a,
+    MatRef<c64> b,
+    MatRef<c64> c,
+    MatRef<c64> t,
+    MutMatRef<c64> a_out,
+    MutMatRef<c64> b_out,
+    MutMatRef<c64> c_out,
     Allocator* alloc = nullptr
 );
 
@@ -413,6 +483,9 @@ struct StepInfo {
     MutMatRef<c64> roots_out,
     Allocator* alloc = nullptr
 );
+
+/// Fills default 101-point root-locus gain grid (`0` followed by 100 log-spaced points in `[10^-2, 10^3]`).
+void default_rlocus_gains(MutArrayRef<f64> gains_out) noexcept;
 
 struct MarginResult {
     f64 gm = 0.0;

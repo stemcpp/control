@@ -264,4 +264,99 @@ Result<TransferFunction> minreal_tf(
     return tf;
 }
 
+namespace {
+
+Array<f64> poly_add_right(ArrayRef<f64> a, ArrayRef<f64> b, f64 b_scale, Allocator* alloc) {
+    const usize na = a.size();
+    const usize nb = b.size();
+    const usize n = keel::max(na, nb);
+    Array<f64> y(n, 0.0, alloc);
+    for (usize i = 0u; i < na; ++i) y[n - na + i] += a[i];
+    for (usize i = 0u; i < nb; ++i) y[n - nb + i] += b_scale * b[i];
+    return y;
+}
+
+template <typename T>
+Error ss_similarity_impl(MatRef<T> a, MatRef<T> b, MatRef<T> c, MatRef<T> t,
+                         MutMatRef<T> a_out, MutMatRef<T> b_out, MutMatRef<T> c_out,
+                         Allocator* alloc) {
+    const usize n = a.rows();
+    const usize m = b.cols();
+    const usize p = c.rows();
+    if (a.cols() != n || t.rows() != n || t.cols() != n || a_out.rows() != n || a_out.cols() != n) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    if ((m > 0u && b.rows() != n) || b_out.rows() != b.rows() || b_out.cols() != m) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    if ((p > 0u && c.cols() != n) || c_out.rows() != p || c_out.cols() != c.cols()) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    if (n == 0u) return Error::ok();
+
+    ArenaTemp scratch = keel::get_scratch(alloc);
+    Allocator* sa = scratch.allocator();
+    Array<T> lu = Array<T>::from(ArrayRef<T>(t.data(), n * n), sa);
+    Array<T> t_inv(n * n, T{}, sa);
+    for (usize i = 0u; i < n; ++i) t_inv[i * n + i] = T{1.0};
+    KEEL_TRY(detail::solve_square_in_place(
+        MutMatRef<T>(lu.as_mut_ref(), n, n), MutMatRef<T>(t_inv.as_mut_ref(), n, n), sa));
+
+    Array<T> a_tinv(n * n, T{}, sa);
+    const MatRef<T> tinv_mat(t_inv.as_ref(), n, n);
+    KEEL_TRY(keel::linalg::matmul(a, tinv_mat, MutMatRef<T>(a_tinv.as_mut_ref(), n, n)));
+    KEEL_TRY(keel::linalg::matmul(t, MatRef<T>(a_tinv.as_ref(), n, n), a_out));
+    if (m > 0u) {
+        KEEL_TRY(keel::linalg::matmul(t, b, b_out));
+    }
+    if (p > 0u) {
+        KEEL_TRY(keel::linalg::matmul(c, tinv_mat, c_out));
+    }
+    return Error::ok();
+}
+
+} // namespace
+
+Result<TransferFunction> tf_series(ArrayRef<f64> num1, ArrayRef<f64> den1, ArrayRef<f64> num2,
+                                   ArrayRef<f64> den2, Allocator* alloc) {
+    if (den1.empty() || den2.empty()) return Error{ErrorCode::InvalidArgument};
+    return TransferFunction{stem::poly::mul(num1, num2, alloc), stem::poly::mul(den1, den2, alloc)};
+}
+
+Result<TransferFunction> tf_parallel(ArrayRef<f64> num1, ArrayRef<f64> den1, ArrayRef<f64> num2,
+                                     ArrayRef<f64> den2, Allocator* alloc) {
+    if (den1.empty() || den2.empty()) return Error{ErrorCode::InvalidArgument};
+    ArenaTemp scratch = keel::get_scratch(alloc);
+    Allocator* sa = scratch.allocator();
+    const Array<f64> t1 = stem::poly::mul(num1, den2, sa);
+    const Array<f64> t2 = stem::poly::mul(num2, den1, sa);
+    return TransferFunction{poly_add_right(t1.as_ref(), t2.as_ref(), 1.0, alloc),
+                            stem::poly::mul(den1, den2, alloc)};
+}
+
+Result<TransferFunction> tf_feedback(ArrayRef<f64> num_g, ArrayRef<f64> den_g, ArrayRef<f64> num_h,
+                                     ArrayRef<f64> den_h, f64 sign, Allocator* alloc) {
+    if (den_g.empty() || den_h.empty() || (sign != -1.0 && sign != 1.0)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    ArenaTemp scratch = keel::get_scratch(alloc);
+    Allocator* sa = scratch.allocator();
+    const Array<f64> loop = stem::poly::mul(num_g, num_h, sa);
+    const Array<f64> den_base = stem::poly::mul(den_g, den_h, sa);
+    return TransferFunction{stem::poly::mul(num_g, den_h, alloc),
+                            poly_add_right(den_base.as_ref(), loop.as_ref(), -sign, alloc)};
+}
+
+Error ss_similarity_transform(MatRef<f64> a, MatRef<f64> b, MatRef<f64> c, MatRef<f64> t,
+                              MutMatRef<f64> a_out, MutMatRef<f64> b_out, MutMatRef<f64> c_out,
+                              Allocator* alloc) {
+    return ss_similarity_impl<f64>(a, b, c, t, a_out, b_out, c_out, alloc);
+}
+
+Error ss_similarity_transform(MatRef<c64> a, MatRef<c64> b, MatRef<c64> c, MatRef<c64> t,
+                              MutMatRef<c64> a_out, MutMatRef<c64> b_out, MutMatRef<c64> c_out,
+                              Allocator* alloc) {
+    return ss_similarity_impl<c64>(a, b, c, t, a_out, b_out, c_out, alloc);
+}
+
 } // namespace stem::control
