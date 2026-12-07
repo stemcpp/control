@@ -786,6 +786,59 @@ void test_interconnect_ss2ss_and_riccati_poles() {
                                mut_mat(xo, 2, 2), mut_mat(go, 1, 2), lo)
               .is_ok());
     CHECK(lo[0].real() < 0.0 && lo[1].real() < 0.0);
+
+    // Rational polynomial helpers, pole stability, modred, complex sim, transpose_2d
+    const f64 p_lead[4] = {0.0, 0.0, 2.0, 3.0};
+    const ArrayRef<f64> stripped = ctl::poly_strip_leading(p_lead);
+    CHECK(stripped.size() == 2u && stripped[0] == 2.0 && stripped[1] == 3.0);
+
+    const f64 p_zero[3] = {0.0, 0.0, 0.0};
+    CHECK(ctl::poly_strip_leading(p_zero).size() == 1u);
+
+    auto pmul = ctl::poly_mul(stripped, stripped);
+    CHECK(pmul.is_ok() && pmul->size() == 3u && pmul.value()[0] == 4.0 && pmul.value()[2] == 9.0);
+
+    const f64 p_sub[2] = {2.0, 1.0};
+    auto padd = ctl::poly_add_scaled(stripped, p_sub, -1.0);
+    CHECK(padd.is_ok() && padd->size() == 1u && padd.value()[0] == 2.0);
+
+    const f64 pn[1] = {2.0}, pd[2] = {1.0, 1.0};
+    auto ppow = ctl::poly_pow_rational(pn, pd, -2);
+    CHECK(ppow.is_ok() && ppow->den.size() == 1u && ppow->den[0] == 4.0 && ppow->num.size() == 3u);
+
+    const c64 cont_stable[2] = {c64(-0.5, 1.0), c64(-0.5, -1.0)};
+    const c64 cont_unstable[1] = {c64(0.0, 1.0)};
+    const c64 disc_stable[1] = {c64(0.5, 0.5)};
+    CHECK(ctl::are_poles_stable(cont_stable, false));
+    CHECK(!ctl::are_poles_stable(cont_unstable, false));
+    CHECK(ctl::are_poles_stable(disc_stable, true));
+
+    const f64 am[4] = {-1.0, 0.0, 0.0, -2.0};
+    const f64 bm[2] = {1.0, 2.0};
+    const f64 cm[2] = {3.0, 4.0};
+    const f64 dm[1] = {0.5};
+    const f64 elim[1] = {2.0};
+    auto mres = ctl::modred_truncate(mat(am, 2, 2), mat(bm, 2, 1), mat(cm, 1, 2), mat(dm, 1, 1), 1u, 1u, elim);
+    CHECK(mres.is_ok() && mres->nk == 1u);
+    CHECK_NEAR(mres->a[0], -1.0, 1e-12);
+    CHECK_NEAR(mres->b[0], 1.0, 1e-12);
+    CHECK_NEAR(mres->c[0], 3.0, 1e-12);
+    CHECK_NEAR(mres->d[0], 0.5, 1e-12);
+
+    const f64 ts_grid[3] = {0.0, 1.0, 2.0};
+    const c64 u_c[3] = {c64(1.0, 2.0), c64(1.0, 2.0), c64(1.0, 2.0)};
+    c64 y_c[3]{}, x_c[3]{};
+    const f64 a1[1] = {0.5}, b1[1] = {1.0}, c1[1] = {1.0};
+    CHECK(ctl::simulate_siso_complex(mat(a1, 1, 1), b1, c1, 0.0, 1.0, ts_grid, u_c, {}, y_c, mut_mat(x_c, 3, 1))
+              .is_ok());
+    CHECK_NEAR(y_c[1].real(), 1.0, 1e-12);
+    CHECK_NEAR(y_c[1].imag(), 2.0, 1e-12);
+
+    const f64 src2[4] = {1.0, 2.0, 3.0, 4.0};
+    f64 dst2[4]{};
+    CHECK(ctl::transpose_2d(mat(src2, 2, 2), mut_mat(dst2, 2, 2)).is_ok());
+    CHECK_NEAR(dst2[1], 3.0, 1e-12);
+    CHECK_NEAR(dst2[2], 2.0, 1e-12);
 }
 
 } // namespace

@@ -293,6 +293,56 @@ struct TransferFunction {
     Allocator* alloc = nullptr
 );
 
+/// Strip leading zeros from descending-power polynomial coefficients (preserves at least `[0.0]`).
+[[nodiscard]] ArrayRef<f64> poly_strip_leading(ArrayRef<f64> p) noexcept;
+
+/// Multiply polynomials `a * b` (descending powers) and strip leading zeros.
+[[nodiscard]] Result<Array<f64>> poly_mul(
+    ArrayRef<f64> a,
+    ArrayRef<f64> b,
+    Allocator* alloc = nullptr
+);
+
+/// Right-aligned polynomial linear combination `a + sign * b` (descending powers), stripped.
+[[nodiscard]] Result<Array<f64>> poly_add_scaled(
+    ArrayRef<f64> a,
+    ArrayRef<f64> b,
+    f64 sign,
+    Allocator* alloc = nullptr
+);
+
+/// Integer power `(num / den)^k` of a rational polynomial pair.
+[[nodiscard]] Result<TransferFunction> poly_pow_rational(
+    ArrayRef<f64> num,
+    ArrayRef<f64> den,
+    keel::i32 k,
+    Allocator* alloc = nullptr
+);
+
+struct ModredResult {
+    usize nk = 0;
+    Array<f64> a;
+    Array<f64> b;
+    Array<f64> c;
+    Array<f64> d;
+
+    ModredResult() noexcept = default;
+    explicit ModredResult(Allocator* alloc) noexcept
+        : a(alloc), b(alloc), c(alloc), d(alloc) {}
+};
+
+/// Truncate state-space model by removing 1-based state indices in `elim_1based`.
+[[nodiscard]] Result<ModredResult> modred_truncate(
+    MatRef<f64> a,
+    MatRef<f64> b,
+    MatRef<f64> c,
+    MatRef<f64> d_raw,
+    usize ny,
+    usize nu,
+    ArrayRef<f64> elim_1based,
+    Allocator* alloc = nullptr
+);
+
 // ============================================================================
 // Discretization (c2d / d2c)
 // ============================================================================
@@ -403,6 +453,24 @@ struct TransferFunction {
     MutMatRef<f64> x_traj_out = {},
     Allocator* alloc = nullptr
 );
+
+/// Simulate real SISO state-space driven by complex input `u` and optional complex `x0`.
+[[nodiscard]] Error simulate_siso_complex(
+    MatRef<f64> a,
+    ArrayRef<f64> b,
+    ArrayRef<f64> c,
+    f64 d,
+    f64 ts,
+    ArrayRef<f64> t,
+    ArrayRef<c64> u,
+    ArrayRef<c64> x0,
+    MutArrayRef<c64> y_out,
+    MutMatRef<c64> x_traj_out = {},
+    Allocator* alloc = nullptr
+);
+
+/// Cache-blocked 2-D matrix transpose (`dst = src^T`).
+[[nodiscard]] Error transpose_2d(MatRef<f64> src, MutMatRef<f64> dst) noexcept;
 
 struct StepInfo {
     f64 rise_time = 0.0;
@@ -537,5 +605,8 @@ struct AllMarginResult {
     bool discrete = false,
     Allocator* alloc = nullptr
 );
+
+/// Returns true iff all poles lie in the stability region (`|z| < 1` if discrete, `Re(s) < 0` otherwise).
+[[nodiscard]] bool are_poles_stable(ArrayRef<c64> poles, bool discrete) noexcept;
 
 } // namespace stem::control

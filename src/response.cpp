@@ -563,4 +563,83 @@ Result<StepInfo> step_info(ArrayRef<f64> t, ArrayRef<f64> y) noexcept {
     return out;
 }
 
+Error simulate_siso_complex(
+    MatRef<f64> a,
+    ArrayRef<f64> b,
+    ArrayRef<f64> c,
+    f64 d,
+    f64 ts,
+    ArrayRef<f64> t,
+    ArrayRef<c64> u,
+    ArrayRef<c64> x0,
+    MutArrayRef<c64> y_out,
+    MutMatRef<c64> x_traj_out,
+    Allocator* alloc
+) {
+    const usize n_steps = t.size();
+    const usize n = a.rows();
+    if (u.size() != n_steps || y_out.size() != n_steps) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    if (!x0.empty() && x0.size() < n) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    const bool want_traj = !x_traj_out.empty();
+    if (want_traj && (n == 0u || x_traj_out.rows() != n_steps || x_traj_out.cols() != n)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+
+    ArenaTemp scratch = keel::get_scratch(alloc);
+    Allocator* sa = scratch.allocator();
+    Array<f64> u_re(n_steps, 0.0, sa);
+    Array<f64> u_im(n_steps, 0.0, sa);
+    for (usize i = 0u; i < n_steps; ++i) {
+        u_re[i] = u[i].real();
+        u_im[i] = u[i].imag();
+    }
+
+    Array<f64> x0_re(sa);
+    Array<f64> x0_im(sa);
+    if (!x0.empty() && n > 0u) {
+        x0_re.resize_uninit(n);
+        x0_im.resize_uninit(n);
+        for (usize i = 0u; i < n; ++i) {
+            x0_re[i] = x0[i].real();
+            x0_im[i] = x0[i].imag();
+        }
+    }
+
+    Array<f64> y_re(n_steps, 0.0, sa);
+    Array<f64> y_im(n_steps, 0.0, sa);
+    Array<f64> x_re(sa);
+    Array<f64> x_im(sa);
+    MutMatRef<f64> x_re_ref{};
+    MutMatRef<f64> x_im_ref{};
+    if (want_traj) {
+        x_re.resize(n_steps * n, 0.0);
+        x_im.resize(n_steps * n, 0.0);
+        x_re_ref = MutMatRef<f64>(x_re.as_mut_ref(), n_steps, n);
+        x_im_ref = MutMatRef<f64>(x_im.as_mut_ref(), n_steps, n);
+    }
+
+    KEEL_TRY(simulate_siso(a, b, c, d, ts, t, u_re.as_ref(), x0_re.as_ref(), y_re.as_mut_ref(), x_re_ref, sa));
+    KEEL_TRY(simulate_siso(a, b, c, d, ts, t, u_im.as_ref(), x0_im.as_ref(), y_im.as_mut_ref(), x_im_ref, sa));
+
+    for (usize i = 0u; i < n_steps; ++i) {
+        y_out[i] = c64(y_re[i], y_im[i]);
+    }
+    if (want_traj) {
+        for (usize col = 0u; col < n; ++col) {
+            for (usize row = 0u; row < n_steps; ++row) {
+                x_traj_out(row, col) = c64(x_re[col * n_steps + row], x_im[col * n_steps + row]);
+            }
+        }
+    }
+    return Error::ok();
+}
+
+Error transpose_2d(MatRef<f64> src, MutMatRef<f64> dst) noexcept {
+    return keel::linalg::transpose(src, dst);
+}
+
 } // namespace stem::control

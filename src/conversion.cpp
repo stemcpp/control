@@ -359,4 +359,114 @@ Error ss_similarity_transform(MatRef<c64> a, MatRef<c64> b, MatRef<c64> c, MatRe
     return ss_similarity_impl<c64>(a, b, c, t, a_out, b_out, c_out, alloc);
 }
 
+ArrayRef<f64> poly_strip_leading(ArrayRef<f64> p) noexcept {
+    if (p.empty()) return {};
+    return strip_leading_zeros(p);
+}
+
+Result<Array<f64>> poly_mul(ArrayRef<f64> a, ArrayRef<f64> b, Allocator* alloc) {
+    if (a.empty() || b.empty()) {
+        return Array<f64>{0.0};
+    }
+    ArenaTemp scratch = keel::get_scratch(alloc);
+    const Array<f64> prod = stem::poly::mul(a, b, scratch.allocator());
+    return Array<f64>(strip_leading_zeros(prod.as_ref()), alloc);
+}
+
+Result<Array<f64>> poly_add_scaled(ArrayRef<f64> a, ArrayRef<f64> b, f64 sign, Allocator* alloc) {
+    ArenaTemp scratch = keel::get_scratch(alloc);
+    const Array<f64> sum = poly_add_right(a, b, sign, scratch.allocator());
+    if (sum.empty()) {
+        return Array<f64>{0.0};
+    }
+    return Array<f64>(strip_leading_zeros(sum.as_ref()), alloc);
+}
+
+Result<TransferFunction> poly_pow_rational(
+    ArrayRef<f64> num, ArrayRef<f64> den, keel::i32 k, Allocator* alloc
+) {
+    Array<f64> out_num = Array<f64>::from({1.0}, alloc);
+    Array<f64> out_den = Array<f64>::from({1.0}, alloc);
+    const keel::i32 ak = (k < 0) ? -k : k;
+    const ArrayRef<f64> base_n = (k >= 0) ? num : den;
+    const ArrayRef<f64> base_d = (k >= 0) ? den : num;
+    for (keel::i32 i = 0; i < ak; ++i) {
+        KEEL_TRY_ASSIGN(Array<f64> next_n, poly_mul(out_num.as_ref(), base_n, alloc));
+        KEEL_TRY_ASSIGN(Array<f64> next_d, poly_mul(out_den.as_ref(), base_d, alloc));
+        out_num = keel::move(next_n);
+        out_den = keel::move(next_d);
+    }
+    return TransferFunction{keel::move(out_num), keel::move(out_den)};
+}
+
+Result<ModredResult> modred_truncate(
+    MatRef<f64> a,
+    MatRef<f64> b,
+    MatRef<f64> c,
+    MatRef<f64> d_raw,
+    usize ny,
+    usize nu,
+    ArrayRef<f64> elim_1based,
+    Allocator* alloc
+) {
+    const usize n = a.rows();
+    if (a.cols() != n || (!b.empty() && (b.rows() != n || b.cols() != nu)) ||
+        (!c.empty() && (c.rows() != ny || c.cols() != n))) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+
+    ArenaTemp scratch = keel::get_scratch(alloc);
+    Allocator* sa = scratch.allocator();
+    Array<u8> is_elim(n, u8{0}, sa);
+    for (usize i = 0u; i < elim_1based.size(); ++i) {
+        const f64 v = elim_1based[i];
+        if (!keel::is_finite(v) || !keel::is_integer(v) || v < 1.0 || v > as<f64>(n)) {
+            return Error{ErrorCode::InvalidArgument};
+        }
+        is_elim[as<usize>(v) - 1u] = u8{1};
+    }
+
+    Array<usize> keep(sa);
+    keep.reserve(n);
+    for (usize i = 0u; i < n; ++i) {
+        if (is_elim[i] == u8{0}) keep.push_back(i);
+    }
+
+    const usize nk = keep.size();
+    ModredResult out(alloc);
+    out.nk = nk;
+    out.a.resize(nk * nk, 0.0);
+    out.b.resize(nk * nu, 0.0);
+    out.c.resize(ny * nk, 0.0);
+    out.d.resize(ny * nu, 0.0);
+
+    for (usize j = 0u; j < nk; ++j) {
+        for (usize i = 0u; i < nk; ++i) {
+            out.a[j * nk + i] = a(keep[i], keep[j]);
+        }
+    }
+    if (!b.empty()) {
+        for (usize j = 0u; j < nu; ++j) {
+            for (usize i = 0u; i < nk; ++i) {
+                out.b[j * nk + i] = b(keep[i], j);
+            }
+        }
+    }
+    if (!c.empty()) {
+        for (usize j = 0u; j < nk; ++j) {
+            for (usize i = 0u; i < ny; ++i) {
+                out.c[j * ny + i] = c(i, keep[j]);
+            }
+        }
+    }
+    const f64 d_fill = (d_raw.size() >= 1u) ? d_raw.data()[0] : 0.0;
+    const bool exact_d = (d_raw.rows() == ny && d_raw.cols() == nu && d_raw.size() == ny * nu);
+    for (usize j = 0u; j < nu; ++j) {
+        for (usize i = 0u; i < ny; ++i) {
+            out.d[j * ny + i] = exact_d ? d_raw(i, j) : d_fill;
+        }
+    }
+    return out;
+}
+
 } // namespace stem::control

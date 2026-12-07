@@ -583,4 +583,23 @@ void default_rlocus_gains(MutArrayRef<f64> gains_out) noexcept {
     }
 }
 
+bool are_poles_stable(ArrayRef<c64> poles, bool discrete) noexcept {
+    for (usize i = 0u; i < poles.size(); ++i) {
+        const c64 z = poles[i];
+        if (keel::is_nan(z.real()) || keel::is_nan(z.imag())) {
+            return false;
+        }
+        if (discrete) {
+            if (!(keel::abs(z) < 1.0)) {
+                return false;
+            }
+        } else {
+            if (!(z.real() < 0.0)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 } // namespace stem::control
