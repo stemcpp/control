@@ -1,5 +1,6 @@
 #include <stem/control.h>
 
+#include "keel/core.h"
 #include "keel/format.h"
 #include "keel/linalg.h"
 #include "keel/math.h"
@@ -555,35 +556,35 @@ void dump_reference() {
     // 1. expm, char_poly, ctrb, obsv
     const f64 a3[9] = {-1.0, 2.0, 0.5, 0.3, -2.0, 1.0, -0.4, 0.2, -3.0}; // col-major
     f64 e3[9]{}, cp3[4]{};
-    (void)keel::linalg::expm(mat(a3, 3, 3), mut_mat(e3, 3, 3));
-    (void)ctl::char_poly(mat(a3, 3, 3), cp3);
+    keel::discard(keel::linalg::expm(mat(a3, 3, 3), mut_mat(e3, 3, 3)));
+    keel::discard(ctl::char_poly(mat(a3, 3, 3), cp3));
     print_f64_vec("EXPM_3", e3);
     print_f64_vec("CHARPOLY_3", cp3);
 
     const f64 b3[3] = {1.0, -0.5, 2.0};
     const f64 c3[3] = {0.5, 1.5, -1.0};
     f64 co3[9]{}, ob3[9]{};
-    (void)ctl::ctrb(mat(a3, 3, 3), mat(b3, 3, 1), mut_mat(co3, 3, 3));
-    (void)ctl::obsv(mat(a3, 3, 3), mat(c3, 1, 3), mut_mat(ob3, 3, 3));
+    keel::discard(ctl::ctrb(mat(a3, 3, 3), mat(b3, 3, 1), mut_mat(co3, 3, 3)));
+    keel::discard(ctl::obsv(mat(a3, 3, 3), mat(c3, 1, 3), mut_mat(ob3, 3, 3)));
     print_f64_vec("CTRB_3", co3);
     print_f64_vec("OBSV_3", ob3);
 
     // 2. lyap, dlyap (real & complex overloads)
     const f64 q3[9] = {2.0, 0.5, -0.2, 0.5, 3.0, 0.4, -0.2, 0.4, 1.5};
     f64 x_lyap[9]{};
-    (void)ctl::lyap(mat(a3, 3, 3), mat(q3, 3, 3), mut_mat(x_lyap, 3, 3));
+    keel::discard(ctl::lyap(mat(a3, 3, 3), mat(q3, 3, 3), mut_mat(x_lyap, 3, 3)));
     print_f64_vec("LYAP_3", x_lyap);
 
     const f64 ad2[4] = {0.6, -0.2, 0.3, 0.4};
     const f64 q2[4] = {2.0, 0.5, 0.5, 1.5};
     f64 x_dlyap[4]{};
-    (void)ctl::dlyap(mat(ad2, 2, 2), mat(q2, 2, 2), mut_mat(x_dlyap, 2, 2));
+    keel::discard(ctl::dlyap(mat(ad2, 2, 2), mat(q2, 2, 2), mut_mat(x_dlyap, 2, 2)));
     print_f64_vec("DLYAP_2", x_dlyap);
 
     const c64 ac2[4] = {c64(-1.0, 0.5), c64(0.2, -0.3), c64(0.4, 0.1), c64(-2.0, -0.4)};
     const c64 qc2[4] = {c64(2.0, 0.0), c64(0.3, -0.5), c64(0.3, 0.5), c64(3.0, 0.0)};
     c64 xc_lyap[4]{};
-    (void)ctl::lyap(mat(ac2, 2, 2), mat(qc2, 2, 2), mut_mat(xc_lyap, 2, 2));
+    keel::discard(ctl::lyap(mat(ac2, 2, 2), mat(qc2, 2, 2), mut_mat(xc_lyap, 2, 2)));
     print_c64_vec("LYAP_C64_2", xc_lyap);
 
     // 3. gram & covar
@@ -592,17 +593,17 @@ void dump_reference() {
     const f64 cg[2] = {1.0, -0.5};
     const f64 dg[1] = {0.0};
     f64 wc[4]{}, wo[4]{}, wd_c[4]{}, pc[1]{}, qc_out[4]{}, pd[1]{}, qd_out[4]{};
-    (void)ctl::gram(mat(ag, 2, 2), mat(bg, 2, 1), ctl::GramType::Controllability, false,
-                    mut_mat(wc, 2, 2));
-    (void)ctl::gram(mat(ag, 2, 2), mat(cg, 1, 2), ctl::GramType::Observability, false,
-                    mut_mat(wo, 2, 2));
-    (void)ctl::gram(mat(ad2, 2, 2), mat(bg, 2, 1), ctl::GramType::Controllability, true,
-                    mut_mat(wd_c, 2, 2));
+    keel::discard(ctl::gram(mat(ag, 2, 2), mat(bg, 2, 1), ctl::GramType::Controllability, false,
+                    mut_mat(wc, 2, 2)));
+    keel::discard(ctl::gram(mat(ag, 2, 2), mat(cg, 1, 2), ctl::GramType::Observability, false,
+                    mut_mat(wo, 2, 2)));
+    keel::discard(ctl::gram(mat(ad2, 2, 2), mat(bg, 2, 1), ctl::GramType::Controllability, true,
+                    mut_mat(wd_c, 2, 2)));
     const f64 dd_nz[1] = {0.4};
-    (void)ctl::covar(mat(ag, 2, 2), mat(bg, 2, 1), mat(cg, 1, 2), mat(dg, 1, 1), 2.5, false,
-                     mut_mat(pc, 1, 1), mut_mat(qc_out, 2, 2));
-    (void)ctl::covar(mat(ad2, 2, 2), mat(bg, 2, 1), mat(cg, 1, 2), mat(dd_nz, 1, 1), 2.5, true,
-                     mut_mat(pd, 1, 1), mut_mat(qd_out, 2, 2));
+    keel::discard(ctl::covar(mat(ag, 2, 2), mat(bg, 2, 1), mat(cg, 1, 2), mat(dg, 1, 1), 2.5, false,
+                     mut_mat(pc, 1, 1), mut_mat(qc_out, 2, 2)));
+    keel::discard(ctl::covar(mat(ad2, 2, 2), mat(bg, 2, 1), mat(cg, 1, 2), mat(dd_nz, 1, 1), 2.5, true,
+                     mut_mat(pd, 1, 1), mut_mat(qd_out, 2, 2)));
     print_f64_vec("GRAM_C", wc);
     print_f64_vec("GRAM_O", wo);
     print_f64_vec("GRAM_D_C", wd_c);
@@ -616,8 +617,8 @@ void dump_reference() {
     const f64 bcare[4] = {0.0, 1.0, 1.0, 0.5}; // 2x2
     const f64 rcare[4] = {2.0, 0.3, 0.3, 1.5};
     f64 xcare[4]{}, gcare[4]{};
-    (void)ctl::care(mat(acare, 2, 2), mat(bcare, 2, 2), mat(q2, 2, 2), mat(rcare, 2, 2),
-                    mut_mat(xcare, 2, 2), mut_mat(gcare, 2, 2));
+    keel::discard(ctl::care(mat(acare, 2, 2), mat(bcare, 2, 2), mat(q2, 2, 2), mat(rcare, 2, 2),
+                    mut_mat(xcare, 2, 2), mut_mat(gcare, 2, 2)));
     print_f64_vec("CARE_MIMO_X", xcare);
     print_f64_vec("CARE_MIMO_G", gcare);
 
@@ -625,22 +626,22 @@ void dump_reference() {
     const f64 bdare[2] = {0.0, 1.0};
     const f64 rdare[1] = {1.0};
     f64 xdare[4]{}, gdare[2]{};
-    (void)ctl::dare(mat(adare, 2, 2), mat(bdare, 2, 1), mat(q2, 2, 2), mat(rdare, 1, 1),
-                    mut_mat(xdare, 2, 2), mut_mat(gdare, 1, 2));
+    keel::discard(ctl::dare(mat(adare, 2, 2), mat(bdare, 2, 1), mat(q2, 2, 2), mat(rdare, 1, 1),
+                    mut_mat(xdare, 2, 2), mut_mat(gdare, 1, 2)));
     print_f64_vec("DARE_X", xdare);
     print_f64_vec("DARE_G", gdare);
 
     const f64 asing[4] = {0.0, 0.0, 1.0, 0.0};
     f64 xsing[4]{}, gsing[2]{};
-    (void)ctl::dare(mat(asing, 2, 2), mat(bdare, 2, 1), mat(q2, 2, 2), mat(rdare, 1, 1),
-                    mut_mat(xsing, 2, 2), mut_mat(gsing, 1, 2));
+    keel::discard(ctl::dare(mat(asing, 2, 2), mat(bdare, 2, 1), mat(q2, 2, 2), mat(rdare, 1, 1),
+                    mut_mat(xsing, 2, 2), mut_mat(gsing, 1, 2)));
     print_f64_vec("DARE_SING_X", xsing);
     print_f64_vec("DARE_SING_G", gsing);
 
     // 5. acker (complex conjugate poles)
     const c64 apoles[3] = {c64(-2.0, 3.0), c64(-2.0, -3.0), c64(-5.0, 0.0)};
     f64 kacker[3]{};
-    (void)ctl::acker(mat(a3, 3, 3), b3, apoles, kacker);
+    keel::discard(ctl::acker(mat(a3, 3, 3), b3, apoles, kacker));
     print_f64_vec("ACKER_3", kacker);
 
     // 6. tf2ss / ss2tf / minreal_tf
@@ -658,12 +659,12 @@ void dump_reference() {
     const f64 ts = 0.1;
     f64 az[4]{}, bz[2]{}, af[4]{}, bf[2]{}, cf[2]{}, df[1]{};
     f64 at[4]{}, bt[2]{}, ct[2]{}, dt[1]{};
-    (void)ctl::c2d_zoh(mat(ac_d, 2, 2), mat(bc_d, 2, 1), ts, mut_mat(az, 2, 2), mut_mat(bz, 2, 1));
-    (void)ctl::c2d_foh(mat(ac_d, 2, 2), mat(bc_d, 2, 1), mat(cc_d, 1, 2), mat(dc_d, 1, 1), ts,
-                       mut_mat(af, 2, 2), mut_mat(bf, 2, 1), mut_mat(cf, 1, 2), mut_mat(df, 1, 1));
-    (void)ctl::c2d_tustin(mat(ac_d, 2, 2), mat(bc_d, 2, 1), mat(cc_d, 1, 2), mat(dc_d, 1, 1), ts,
+    keel::discard(ctl::c2d_zoh(mat(ac_d, 2, 2), mat(bc_d, 2, 1), ts, mut_mat(az, 2, 2), mut_mat(bz, 2, 1)));
+    keel::discard(ctl::c2d_foh(mat(ac_d, 2, 2), mat(bc_d, 2, 1), mat(cc_d, 1, 2), mat(dc_d, 1, 1), ts,
+                       mut_mat(af, 2, 2), mut_mat(bf, 2, 1), mut_mat(cf, 1, 2), mut_mat(df, 1, 1)));
+    keel::discard(ctl::c2d_tustin(mat(ac_d, 2, 2), mat(bc_d, 2, 1), mat(cc_d, 1, 2), mat(dc_d, 1, 1), ts,
                           mut_mat(at, 2, 2), mut_mat(bt, 2, 1), mut_mat(ct, 1, 2),
-                          mut_mat(dt, 1, 1));
+                          mut_mat(dt, 1, 1)));
     print_f64_vec("C2D_ZOH_A", az);
     print_f64_vec("C2D_ZOH_B", bz);
     print_f64_vec("C2D_FOH_A", af);
@@ -696,8 +697,8 @@ void dump_reference() {
         t_sim[i] = 0.05 * as<f64>(i);
         u_sim[i] = 1.0;
     }
-    (void)ctl::simulate_siso(ssu.a_view(), ssu.b.as_ref(), ssu.c.as_ref(), ssu.d, 0.0, t_sim,
-                             u_sim, {}, y_sim);
+    keel::discard(ctl::simulate_siso(ssu.a_view(), ssu.b.as_ref(), ssu.c.as_ref(), ssu.d, 0.0, t_sim,
+                             u_sim, {}, y_sim));
     print_f64_vec("STEP_2ND", y_sim);
 
     const Result<ctl::StepInfo> si_res = ctl::step_info(t_sim, y_sim);
@@ -709,8 +710,8 @@ void dump_reference() {
     const c64 dpoles_c[2] = {c64(-0.6, 1.9078784028338913), c64(-2.0, 0.0)};
     const c64 dpoles_d[2] = {c64(0.8, 0.3), c64(0.0, 0.0)};
     f64 wnc[2]{}, zc[2]{}, wnd[2]{}, zd[2]{};
-    (void)ctl::damp(dpoles_c, 0.0, wnc, zc);
-    (void)ctl::damp(dpoles_d, 0.1, wnd, zd);
+    keel::discard(ctl::damp(dpoles_c, 0.0, wnc, zc));
+    keel::discard(ctl::damp(dpoles_d, 0.1, wnd, zd));
     print_f64_vec("DAMP_C_WN", wnc);
     print_f64_vec("DAMP_C_Z", zc);
     print_f64_vec("DAMP_D_WN", wnd);
@@ -720,8 +721,8 @@ void dump_reference() {
     const f64 db[4] = {1.0, 3.0, 3.0, 1.0};
     const f64 wb[5] = {0.1, 0.5, 1.0, 2.0, 10.0};
     f64 bmag[5]{}, bph[5]{}, nre[5]{}, nim[5]{};
-    (void)ctl::bode_tf(nb, db, wb, 0.0, bmag, bph);
-    (void)ctl::nyquist_tf(nb, db, wb, 0.0, nre, nim);
+    keel::discard(ctl::bode_tf(nb, db, wb, 0.0, bmag, bph));
+    keel::discard(ctl::nyquist_tf(nb, db, wb, 0.0, nre, nim));
     print_f64_vec("BODE_MAG", bmag);
     print_f64_vec("BODE_PH", bph);
     print_f64_vec("NYQ_RE", nre);
