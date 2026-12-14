@@ -5,6 +5,7 @@
 #include "keel/array.h"
 #include "keel/linalg.h"
 #include "keel/math.h"
+#include "stem/poly.h"
 
 using namespace keel;
 
@@ -565,6 +566,296 @@ Result<StateSpace> d2c_tustin(
     out.b = keel::move(bc_tmp);
     out.c = keel::move(cc_tmp);
     out.d = dd - (0.25 * ts) * cab;
+    return out;
+}
+
+namespace {
+
+c64 eval_poly_c64(ArrayRef<f64> p, c64 x) noexcept {
+    c64 y(0.0, 0.0);
+    for (usize i = 0; i < p.size(); ++i) y = y * x + p[i];
+    return y;
+}
+
+f64 match_dc_gain_ratio(ArrayRef<f64> num_ref, ArrayRef<f64> den_ref, bool ref_discrete,
+                        ArrayRef<f64> num_tgt, ArrayRef<f64> den_tgt, f64 ts) noexcept {
+    constexpr f64 kTests[6] = {0.0, 1e-2, 0.1, 0.5, 1.0, 2.0};
+    for (usize i = 0; i < 6u; ++i) {
+        const f64 w = kTests[i] / (ts > 1.0 ? ts : 1.0);
+        const c64 s_ct(0.0, w);
+        const c64 z_dt = keel::polar(1.0, w * ts);
+        const c64 q_ref = ref_discrete ? z_dt : s_ct;
+        const c64 q_tgt = ref_discrete ? s_ct : z_dt;
+        const c64 n1 = eval_poly_c64(num_ref, q_ref);
+        const c64 d1 = eval_poly_c64(den_ref, q_ref);
+        const c64 n2 = eval_poly_c64(num_tgt, q_tgt);
+        const c64 d2 = eval_poly_c64(den_tgt, q_tgt);
+        if (keel::abs(d1) > 1e-10 && keel::abs(d2) > 1e-10 &&
+            keel::abs(n1) > 1e-14 && keel::abs(n2) > 1e-14) {
+            return ((n1 / d1) / (n2 / d2)).real();
+        }
+    }
+    return 1.0;
+}
+
+} // namespace
+
+Result<TransferFunction> c2d_matched(
+    ArrayRef<f64> num,
+    ArrayRef<f64> den,
+    f64 ts,
+    Allocator* alloc
+) {
+    if (!keel::is_finite(ts) || !(ts > 0.0) || !detail::all_finite(num) || !detail::all_finite(den)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    const ArrayRef<f64> num_s = poly_strip_leading(num);
+    const ArrayRef<f64> den_s = poly_strip_leading(den);
+    if (den_s.empty() || den_s[0] == 0.0 || num_s.size() > den_s.size()) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+
+    ArenaTemp scratch = keel::get_scratch(alloc);
+    Allocator* sa = scratch.allocator();
+    KEEL_TRY_ASSIGN(const Array<c64> z_c, stem::poly::roots(num_s, sa));
+    KEEL_TRY_ASSIGN(const Array<c64> p_c, stem::poly::roots(den_s, sa));
+
+    const usize extra_z = (p_c.size() > z_c.size() + 1u) ? (p_c.size() - z_c.size() - 1u) : 0u;
+    Array<c64> z_d(z_c.size() + extra_z, c64(-1.0, 0.0), sa);
+    for (usize i = 0; i < z_c.size(); ++i) {
+        z_d[i] = keel::exp(z_c[i] * ts);
+    }
+    Array<c64> p_d(p_c.size(), c64(0.0, 0.0), sa);
+    for (usize i = 0; i < p_c.size(); ++i) {
+        p_d[i] = keel::exp(p_c[i] * ts);
+    }
+
+    TransferFunction out(alloc);
+    out.num = stem::poly::from_roots(z_d.as_ref(), alloc);
+    out.den = stem::poly::from_roots(p_d.as_ref(), alloc);
+    const f64 gain = match_dc_gain_ratio(num_s, den_s, false, out.num.as_ref(), out.den.as_ref(), ts);
+    for (usize i = 0; i < out.num.size(); ++i) {
+        out.num[i] *= gain;
+    }
+    return out;
+}
+
+Result<TransferFunction> d2c_matched(
+    ArrayRef<f64> num,
+    ArrayRef<f64> den,
+    f64 ts,
+    Allocator* alloc
+) {
+    if (!keel::is_finite(ts) || !(ts > 0.0) || !detail::all_finite(num) || !detail::all_finite(den)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    const ArrayRef<f64> num_s = poly_strip_leading(num);
+    const ArrayRef<f64> den_s = poly_strip_leading(den);
+    if (den_s.empty() || den_s[0] == 0.0 || num_s.size() > den_s.size()) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+
+    ArenaTemp scratch = keel::get_scratch(alloc);
+    Allocator* sa = scratch.allocator();
+    KEEL_TRY_ASSIGN(const Array<c64> z_d, stem::poly::roots(num_s, sa));
+    KEEL_TRY_ASSIGN(const Array<c64> p_d, stem::poly::roots(den_s, sa));
+
+    Array<c64> z_c(sa);
+    z_c.reserve(z_d.size());
+    for (usize i = 0; i < z_d.size(); ++i) {
+        if (keel::abs(z_d[i] + c64(1.0, 0.0)) <= 1e-6) {
+            continue;
+        }
+        if (keel::abs(z_d[i]) <= 1e-12) {
+            return Error{ErrorCode::InvalidArgument};
+        }
+        z_c.push_back(keel::log(z_d[i]) / ts);
+    }
+
+    Array<c64> p_c(p_d.size(), c64(0.0, 0.0), sa);
+    for (usize i = 0; i < p_d.size(); ++i) {
+        if (keel::abs(p_d[i]) <= 1e-12 || (p_d[i].real() < 0.0 && keel::abs(p_d[i].imag()) <= 1e-10)) {
+            return Error{ErrorCode::InvalidArgument};
+        }
+        p_c[i] = keel::log(p_d[i]) / ts;
+    }
+
+    TransferFunction out(alloc);
+    out.num = stem::poly::from_roots(z_c.as_ref(), alloc);
+    out.den = stem::poly::from_roots(p_c.as_ref(), alloc);
+    const f64 gain = match_dc_gain_ratio(num_s, den_s, true, out.num.as_ref(), out.den.as_ref(), ts);
+    for (usize i = 0; i < out.num.size(); ++i) {
+        out.num[i] *= gain;
+    }
+    return out;
+}
+
+Result<MimoStateSpace> d2c_zoh_mimo(
+    MatRef<f64> ad,
+    MatRef<f64> bd,
+    MatRef<f64> cd,
+    MatRef<f64> dd,
+    f64 ts,
+    Allocator* alloc
+) {
+    if (!keel::is_finite(ts) || !(ts > 0.0)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    usize n = 0, nu = 0, ny = 0;
+    if (!detail::resolve_ss_dims(ad, bd, cd, dd, n, nu, ny, true) ||
+        !detail::all_finite_mat(ad) || !detail::all_finite_mat(bd) ||
+        !detail::all_finite_mat(cd) || !detail::all_finite_mat(dd)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    MimoStateSpace out(alloc);
+    out.n = n;
+    out.ny = ny;
+    out.nu = nu;
+    out.c = Array<f64>(ny * n, 0.0, alloc);
+    out.d = Array<f64>(ny * nu, 0.0, alloc);
+    for (usize j = 0; j < n; ++j) {
+        for (usize i = 0; i < ny; ++i) out.c[j * ny + i] = cd(i, j);
+    }
+    for (usize j = 0; j < nu; ++j) {
+        for (usize i = 0; i < ny; ++i) out.d[j * ny + i] = dd.empty() ? 0.0 : dd(i, j);
+    }
+    if (n == 0) {
+        out.a = Array<f64>(alloc);
+        out.b = Array<f64>(alloc);
+        return out;
+    }
+
+    ArenaTemp scratch = keel::get_scratch(alloc);
+    Allocator* sa = scratch.allocator();
+    const usize aug = n + nu;
+    Array<c64> phi(aug * aug, c64(0.0, 0.0), sa);
+    for (usize j = 0; j < n; ++j) {
+        for (usize i = 0; i < n; ++i) phi[j * aug + i] = c64(ad(i, j), 0.0);
+    }
+    for (usize j = 0; j < nu; ++j) {
+        for (usize i = 0; i < n; ++i) phi[(n + j) * aug + i] = c64(bd(i, j), 0.0);
+        phi[(n + j) * aug + (n + j)] = c64(1.0, 0.0);
+    }
+    Array<c64> log_phi(aug * aug, c64(0.0, 0.0), sa);
+    const Error log_err = keel::linalg::logm(
+        MatRef<c64>(phi.as_ref(), aug, aug), MutMatRef<c64>(log_phi.as_mut_ref(), aug, aug), sa
+    );
+    if (!log_err.is_ok()) {
+        return Error{ErrorCode::Singular};
+    }
+    for (usize j = 0; j < aug; ++j) {
+        for (usize i = 0; i < n; ++i) {
+            if (!keel::is_finite(log_phi[j * aug + i].real()) ||
+                keel::abs(log_phi[j * aug + i].imag()) > 1e-8) {
+                return Error{ErrorCode::Singular};
+            }
+        }
+    }
+    out.a = Array<f64>(n * n, 0.0, alloc);
+    out.b = Array<f64>(n * nu, 0.0, alloc);
+    for (usize j = 0; j < n; ++j) {
+        for (usize i = 0; i < n; ++i) out.a[j * n + i] = log_phi[j * aug + i].real() / ts;
+    }
+    for (usize j = 0; j < nu; ++j) {
+        for (usize i = 0; i < n; ++i) out.b[j * n + i] = log_phi[(n + j) * aug + i].real() / ts;
+    }
+    return out;
+}
+
+Result<MimoStateSpace> d2c_tustin_mimo(
+    MatRef<f64> ad,
+    MatRef<f64> bd,
+    MatRef<f64> cd,
+    MatRef<f64> dd,
+    f64 ts,
+    Allocator* alloc
+) {
+    if (!keel::is_finite(ts) || !(ts > 0.0)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    usize n = 0, nu = 0, ny = 0;
+    if (!detail::resolve_ss_dims(ad, bd, cd, dd, n, nu, ny, true) ||
+        !detail::all_finite_mat(ad) || !detail::all_finite_mat(bd) ||
+        !detail::all_finite_mat(cd) || !detail::all_finite_mat(dd)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    MimoStateSpace out(alloc);
+    out.n = n;
+    out.ny = ny;
+    out.nu = nu;
+    out.d = Array<f64>(ny * nu, 0.0, alloc);
+    for (usize j = 0; j < nu; ++j) {
+        for (usize i = 0; i < ny; ++i) out.d[j * ny + i] = dd.empty() ? 0.0 : dd(i, j);
+    }
+    if (n == 0) {
+        out.a = Array<f64>(alloc);
+        out.b = Array<f64>(alloc);
+        out.c = Array<f64>(alloc);
+        return out;
+    }
+
+    ArenaTemp scratch = keel::get_scratch(alloc);
+    Allocator* sa = scratch.allocator();
+    Array<f64> a_plus(n * n, 0.0, sa);
+    Array<f64> a_minus(n * n, 0.0, sa);
+    for (usize j = 0; j < n; ++j) {
+        for (usize i = 0; i < n; ++i) {
+            a_plus[j * n + i] = ad(i, j);
+            a_minus[j * n + i] = ad(i, j);
+        }
+        a_plus[j * n + j] += 1.0;
+        a_minus[j * n + j] -= 1.0;
+    }
+
+    out.a = Array<f64>(a_minus.size(), 0.0, alloc);
+    for (usize i = 0; i < a_minus.size(); ++i) out.a[i] = a_minus[i];
+    Array<f64> lu = Array<f64>::from(a_plus.as_ref(), sa);
+    KEEL_TRY(detail::solve_square_in_place(
+        MutMatRef<f64>(lu.as_mut_ref(), n, n), MutMatRef<f64>(out.a.as_mut_ref(), n, n), sa));
+    const f64 scale_a = 2.0 / ts;
+    for (usize i = 0; i < out.a.size(); ++i) out.a[i] *= scale_a;
+
+    out.b = Array<f64>(n * nu, 0.0, alloc);
+    if (nu > 0) {
+        lu = Array<f64>::from(a_plus.as_ref(), sa);
+        for (usize j = 0; j < nu; ++j) {
+            for (usize i = 0; i < n; ++i) out.b[j * n + i] = bd(i, j);
+        }
+        KEEL_TRY(detail::solve_square_in_place(
+            MutMatRef<f64>(lu.as_mut_ref(), n, n), MutMatRef<f64>(out.b.as_mut_ref(), n, nu), sa));
+        const f64 scale_b = 2.0 / keel::sqrt(ts);
+        for (usize i = 0; i < out.b.size(); ++i) out.b[i] *= scale_b;
+    }
+
+    out.c = Array<f64>(ny * n, 0.0, alloc);
+    if (ny > 0) {
+        Array<f64> apt(n * n, 0.0, sa);
+        for (usize j = 0; j < n; ++j) {
+            for (usize i = 0; i < n; ++i) apt[i * n + j] = a_plus[j * n + i];
+        }
+        Array<f64> ct(n * ny, 0.0, sa);
+        for (usize row = 0; row < ny; ++row) {
+            for (usize col = 0; col < n; ++col) ct[row * n + col] = cd(row, col);
+        }
+        KEEL_TRY(detail::solve_square_in_place(
+            MutMatRef<f64>(apt.as_mut_ref(), n, n), MutMatRef<f64>(ct.as_mut_ref(), n, ny), sa));
+        const f64 scale_c = 2.0 / keel::sqrt(ts);
+        for (usize row = 0; row < ny; ++row) {
+            for (usize col = 0; col < n; ++col) out.c[col * ny + row] = ct[row * n + col] * scale_c;
+        }
+    }
+
+    if (ny > 0 && nu > 0) {
+        // Dc = Dd - 0.5 * sqrt(Ts) * Cc * Bd
+        const f64 scale_d = 0.5 * keel::sqrt(ts);
+        for (usize j = 0; j < nu; ++j) {
+            for (usize i = 0; i < ny; ++i) {
+                f64 s = 0.0;
+                for (usize k = 0; k < n; ++k) s += out.c[k * ny + i] * bd(k, j);
+                out.d[j * ny + i] -= scale_d * s;
+            }
+        }
+    }
     return out;
 }
 

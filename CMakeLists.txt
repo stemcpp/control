@@ -81,6 +81,7 @@ add_library(stem_control STATIC
     src/place.cpp
     src/state.cpp
     src/conversion.cpp
+    src/mimo_ss.cpp
     src/discretize.cpp
     src/response.cpp
     src/freq.cpp

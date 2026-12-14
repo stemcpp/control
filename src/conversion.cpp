@@ -343,8 +343,12 @@ Result<TransferFunction> tf_feedback(ArrayRef<f64> num_g, ArrayRef<f64> den_g, A
     Allocator* sa = scratch.allocator();
     const Array<f64> loop = stem::poly::mul(num_g, num_h, sa);
     const Array<f64> den_base = stem::poly::mul(den_g, den_h, sa);
-    return TransferFunction{stem::poly::mul(num_g, den_h, alloc),
-                            poly_add_right(den_base.as_ref(), loop.as_ref(), -sign, alloc)};
+    Array<f64> den_cl = poly_add_right(den_base.as_ref(), loop.as_ref(), -sign, alloc);
+    const ArrayRef<f64> den_s = strip_leading_zeros(den_cl.as_ref());
+    if (den_s.empty() || den_s[0] == 0.0) {
+        return Error{ErrorCode::Singular};
+    }
+    return TransferFunction{stem::poly::mul(num_g, den_h, alloc), keel::move(den_cl)};
 }
 
 Error ss_similarity_transform(MatRef<f64> a, MatRef<f64> b, MatRef<f64> c, MatRef<f64> t,

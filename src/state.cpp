@@ -189,6 +189,65 @@ Error gram(
     return discrete ? dlyap(at_mat, q_mat, w_out, sa) : lyap(at_mat, q_mat, w_out, sa);
 }
 
+Error gram_cholesky(
+    MatRef<f64> a,
+    MatRef<f64> bc,
+    GramType type,
+    bool discrete,
+    MutMatRef<f64> r_out,
+    Allocator* alloc
+) {
+    const usize n = a.rows();
+    if (r_out.rows() != n || r_out.cols() != n) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    if (n == 0) return Error::ok();
+
+    ArenaTemp scratch = keel::get_scratch(alloc);
+    Allocator* sa = scratch.allocator();
+    Array<f64> w(n * n, 0.0, sa);
+    KEEL_TRY(gram(a, bc, type, discrete, MutMatRef<f64>(w.as_mut_ref(), n, n), sa));
+    for (usize j = 0; j < n; ++j) {
+        for (usize i = j + 1; i < n; ++i) {
+            const f64 sym = 0.5 * (w[j * n + i] + w[i * n + j]);
+            w[j * n + i] = sym;
+            w[i * n + j] = sym;
+        }
+    }
+    if (keel::linalg::cholesky_upper_checked(MatRef<f64>(w.as_ref(), n, n), r_out) != 0u) {
+        return Error{ErrorCode::Singular};
+    }
+    return Error::ok();
+}
+
+bool is_psd_symmetric(MatRef<f64> w, Allocator* alloc) {
+    const usize m = w.rows();
+    if (w.cols() != m) return false;
+    if (m == 0) return true;
+    f64 scale = 1.0;
+    for (usize i = 0; i < m * m; ++i) {
+        if (!keel::is_finite(w.data()[i])) return false;
+        scale = keel::max(scale, keel::abs(w.data()[i]));
+    }
+    for (usize j = 0; j < m; ++j) {
+        for (usize i = j + 1; i < m; ++i) {
+            if (keel::abs(w(i, j) - w(j, i)) > 1e-10 * scale) return false;
+        }
+    }
+    ArenaTemp scratch = keel::get_scratch(alloc);
+    Allocator* sa = scratch.allocator();
+    Array<f64> vecs(m * m, 0.0, sa);
+    Array<f64> evals(m, 0.0, sa);
+    if (!keel::linalg::eig_herm(
+            w, MutMatRef<f64>(vecs.as_mut_ref(), m, m), evals.as_mut_ref(), sa).is_ok()) {
+        return false;
+    }
+    for (usize i = 0; i < m; ++i) {
+        if (evals[i] < -1e-12 * scale) return false;
+    }
+    return true;
+}
+
 Error covar(
     MatRef<f64> a,
     MatRef<f64> b,

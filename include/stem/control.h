@@ -56,11 +56,52 @@ enum class GramType : u8 {
 [[nodiscard]] Error lyap(MatRef<f64> a, MatRef<f64> q, MutMatRef<f64> x, Allocator* alloc = nullptr);
 [[nodiscard]] Error lyap(MatRef<c64> a, MatRef<c64> q, MutMatRef<c64> x, Allocator* alloc = nullptr);
 
+/// Sylvester equation: `A * X + X * B + C = 0` (`A: m x m`, `B: n x n`, `C, X: m x n`).
+[[nodiscard]] Error lyap_sylvester(
+    MatRef<f64> a,
+    MatRef<f64> b,
+    MatRef<f64> c,
+    MutMatRef<f64> x,
+    Allocator* alloc = nullptr
+);
+[[nodiscard]] Error lyap_sylvester(
+    MatRef<c64> a,
+    MatRef<c64> b,
+    MatRef<c64> c,
+    MutMatRef<c64> x,
+    Allocator* alloc = nullptr
+);
+
 /// Discrete Lyapunov equation: `A * X * A^T - X + Q = 0` (real) or `A * X * A^H - X + Q = 0` (complex).
 [[nodiscard]] Error dlyap(MatRef<f64> a, MatRef<f64> q, MutMatRef<f64> x, Allocator* alloc = nullptr);
 [[nodiscard]] Error dlyap(MatRef<c64> a, MatRef<c64> q, MutMatRef<c64> x, Allocator* alloc = nullptr);
 
-/// Controllability or observability Gramian `W` (`n x n`).
+/// Discrete Sylvester equation: `A * X * B - X + C = 0` (`A: m x m`, `B: n x n`, `C, X: m x n`).
+[[nodiscard]] Error dlyap_sylvester(
+    MatRef<f64> a,
+    MatRef<f64> b,
+    MatRef<f64> c,
+    MutMatRef<f64> x,
+    Allocator* alloc = nullptr
+);
+[[nodiscard]] Error dlyap_sylvester(
+    MatRef<c64> a,
+    MatRef<c64> b,
+    MatRef<c64> c,
+    MutMatRef<c64> x,
+    Allocator* alloc = nullptr
+);
+
+[[nodiscard]] Error gram_cholesky(
+    MatRef<f64> a,
+    MatRef<f64> bc,
+    GramType type,
+    bool discrete,
+    MutMatRef<f64> r_out,
+    Allocator* alloc = nullptr
+);
+
+[[nodiscard]] bool is_psd_symmetric(MatRef<f64> w, Allocator* alloc = nullptr);
 /// For `GramType::Controllability`, `bc` is `B` (`n x m`); for `GramType::Observability`, `bc` is `C` (`p x n`).
 [[nodiscard]] Error gram(
     MatRef<f64> a,
@@ -153,6 +194,34 @@ enum class GramType : u8 {
     Allocator* alloc = nullptr
 );
 
+/// Generalized CARE with optional cross-term `S` (`n x m` or empty) and descriptor `E` (`n x n` or empty).
+[[nodiscard]] Error care_general(
+    MatRef<f64> a,
+    MatRef<f64> b,
+    MatRef<f64> q,
+    MatRef<f64> r,
+    MatRef<f64> s,
+    MatRef<f64> e,
+    MutMatRef<f64> x_out,
+    MutMatRef<f64> g_out,
+    MutArrayRef<c64> l_out,
+    Allocator* alloc = nullptr
+);
+
+/// Generalized DARE with optional cross-term `S` (`n x m` or empty) and descriptor `E` (`n x n` or empty).
+[[nodiscard]] Error dare_general(
+    MatRef<f64> a,
+    MatRef<f64> b,
+    MatRef<f64> q,
+    MatRef<f64> r,
+    MatRef<f64> s,
+    MatRef<f64> e,
+    MutMatRef<f64> x_out,
+    MutMatRef<f64> g_out,
+    MutArrayRef<c64> l_out,
+    Allocator* alloc = nullptr
+);
+
 // ============================================================================
 // Pole Placement (Ackermann SISO)
 // ============================================================================
@@ -180,6 +249,17 @@ enum class GramType : u8 {
     ArrayRef<f64> b,
     ArrayRef<c64> poles,
     MutArrayRef<f64> k_out,
+    Allocator* alloc = nullptr
+);
+
+/// MIMO/SISO pole placement `K` (`m x n`) assigning eigenvalues of `A - B*K` to `poles` (length `n`).
+/// Rejects multiplicities exceeding `rank(B)`. Optional `prec_out` estimates accurate digits.
+[[nodiscard]] Error place_mimo(
+    MatRef<f64> a,
+    MatRef<f64> b,
+    ArrayRef<c64> poles,
+    MutMatRef<f64> k_out,
+    f64* prec_out = nullptr,
     Allocator* alloc = nullptr
 );
 
@@ -213,6 +293,82 @@ struct StateSpace {
         return MatRef<f64>(ArrayRef<f64>(&d, 1), 1, 1);
     }
 };
+
+/// MIMO state-space realization (`A: n x n`, `B: n x nu`, `C: ny x n`, `D: ny x nu`).
+struct MimoStateSpace {
+    usize n = 0;
+    usize ny = 0;
+    usize nu = 0;
+    Array<f64> a;
+    Array<f64> b;
+    Array<f64> c;
+    Array<f64> d;
+
+    MimoStateSpace() noexcept = default;
+    explicit MimoStateSpace(Allocator* alloc) noexcept
+        : a(alloc), b(alloc), c(alloc), d(alloc) {}
+};
+
+[[nodiscard]] Result<MimoStateSpace> mimo_ss_from_siso_blocks(
+    usize ny,
+    usize nu,
+    ArrayRef<StateSpace> blocks_col_major,
+    Allocator* alloc = nullptr
+);
+
+[[nodiscard]] Result<MimoStateSpace> ss_series(
+    MatRef<f64> a1,
+    MatRef<f64> b1,
+    MatRef<f64> c1,
+    MatRef<f64> d1,
+    MatRef<f64> a2,
+    MatRef<f64> b2,
+    MatRef<f64> c2,
+    MatRef<f64> d2,
+    ArrayRef<usize> out1_0based = {},
+    ArrayRef<usize> in2_0based = {},
+    Allocator* alloc = nullptr
+);
+
+[[nodiscard]] Result<MimoStateSpace> ss_parallel(
+    MatRef<f64> a1,
+    MatRef<f64> b1,
+    MatRef<f64> c1,
+    MatRef<f64> d1,
+    MatRef<f64> a2,
+    MatRef<f64> b2,
+    MatRef<f64> c2,
+    MatRef<f64> d2,
+    ArrayRef<usize> in1_0based = {},
+    ArrayRef<usize> in2_0based = {},
+    ArrayRef<usize> out1_0based = {},
+    ArrayRef<usize> out2_0based = {},
+    Allocator* alloc = nullptr
+);
+
+[[nodiscard]] Result<MimoStateSpace> ss_feedback(
+    MatRef<f64> a1,
+    MatRef<f64> b1,
+    MatRef<f64> c1,
+    MatRef<f64> d1,
+    MatRef<f64> a2,
+    MatRef<f64> b2,
+    MatRef<f64> c2,
+    MatRef<f64> d2,
+    ArrayRef<usize> feedin_0based = {},
+    ArrayRef<usize> feedout_0based = {},
+    f64 sign = -1.0,
+    Allocator* alloc = nullptr
+);
+
+/// Compute invariant/transmission zeros of MIMO square state-space `(A, B, C, D)` via QZ on Rosenbrock pencil.
+[[nodiscard]] Result<Array<c64>> tzero_ss(
+    MatRef<f64> a,
+    MatRef<f64> b,
+    MatRef<f64> c,
+    MatRef<f64> d,
+    Allocator* alloc = nullptr
+);
 
 struct TransferFunction {
     Array<f64> num;
@@ -409,6 +565,38 @@ struct ModredResult {
     Allocator* alloc = nullptr
 );
 
+[[nodiscard]] Result<TransferFunction> c2d_matched(
+    ArrayRef<f64> num,
+    ArrayRef<f64> den,
+    f64 ts,
+    Allocator* alloc = nullptr
+);
+
+[[nodiscard]] Result<TransferFunction> d2c_matched(
+    ArrayRef<f64> num,
+    ArrayRef<f64> den,
+    f64 ts,
+    Allocator* alloc = nullptr
+);
+
+[[nodiscard]] Result<MimoStateSpace> d2c_zoh_mimo(
+    MatRef<f64> ad,
+    MatRef<f64> bd,
+    MatRef<f64> cd,
+    MatRef<f64> dd,
+    f64 ts,
+    Allocator* alloc = nullptr
+);
+
+[[nodiscard]] Result<MimoStateSpace> d2c_tustin_mimo(
+    MatRef<f64> ad,
+    MatRef<f64> bd,
+    MatRef<f64> cd,
+    MatRef<f64> dd,
+    f64 ts,
+    Allocator* alloc = nullptr
+);
+
 // ============================================================================
 // Time-Domain Simulation & Step Metrics
 // ============================================================================
@@ -469,6 +657,52 @@ struct ModredResult {
     Allocator* alloc = nullptr
 );
 
+/// Simulate SISO continuous-time state-space driven by `u` using First-Order Hold (FOH).
+[[nodiscard]] Error simulate_siso_foh(
+    MatRef<f64> a,
+    ArrayRef<f64> b,
+    ArrayRef<f64> c,
+    f64 d,
+    f64 ts,
+    ArrayRef<f64> t,
+    ArrayRef<f64> u,
+    ArrayRef<f64> x0,
+    MutArrayRef<f64> y_out,
+    MutMatRef<f64> x_traj_out = {},
+    Allocator* alloc = nullptr
+);
+
+/// Simulate MIMO state-space (`A`: `n x n`, `B`: `n x nu`, `C`: `ny x n`, `D`: `ny x nu`)
+/// with selectable continuous-time discretization (`use_foh == true` for FOH, `false` for ZOH).
+[[nodiscard]] Error simulate_mimo_ex(
+    MatRef<f64> a,
+    MatRef<f64> b,
+    MatRef<f64> c,
+    MatRef<f64> d,
+    f64 ts,
+    ArrayRef<f64> t,
+    MatRef<f64> u,
+    ArrayRef<f64> x0,
+    MutMatRef<f64> y_out,
+    MutMatRef<f64> x_traj_out,
+    bool use_foh,
+    Allocator* alloc = nullptr
+);
+
+/// Simulate MIMO step (`is_impulse == false`) or impulse (`is_impulse == true`) into 3-D `[N, ny, nu]` volumes.
+[[nodiscard]] Error simulate_mimo_step_impulse(
+    MatRef<f64> a,
+    MatRef<f64> b,
+    MatRef<f64> c,
+    MatRef<f64> d,
+    f64 ts,
+    ArrayRef<f64> t,
+    bool is_impulse,
+    keel::MutVolRef<f64> y_out,
+    keel::MutVolRef<f64> x_out = {},
+    Allocator* alloc = nullptr
+);
+
 /// Cache-blocked 2-D matrix transpose (`dst = src^T`).
 [[nodiscard]] Error transpose_2d(MatRef<f64> src, MutMatRef<f64> dst) noexcept;
 
@@ -484,8 +718,21 @@ struct StepInfo {
     f64 peak_time = 0.0;
 };
 
+struct StepInfoOptions {
+    f64 y_final = 0.0;
+    bool has_y_final = false;
+    f64 rt_low = 0.1;
+    f64 rt_high = 0.9;
+    f64 settling_threshold = 0.02;
+};
+
 /// Compute rise/transient/settling/overshoot/undershoot/peak metrics from step response `(t, y)`.
 [[nodiscard]] Result<StepInfo> step_info(ArrayRef<f64> t, ArrayRef<f64> y) noexcept;
+[[nodiscard]] Result<StepInfo> step_info_ex(
+    ArrayRef<f64> t,
+    ArrayRef<f64> y,
+    const StepInfoOptions& opts
+) noexcept;
 
 // ============================================================================
 // Frequency-Domain, Damping, Margins & H-Infinity Norm
@@ -502,6 +749,20 @@ struct StepInfo {
 /// Evaluate SISO transfer function `H(s)` at `s = j*w` (`ts <= 0`) or `z = exp(j*w*ts)` (`ts > 0`).
 [[nodiscard]] Result<c64> evalfr_tf(ArrayRef<f64> num, ArrayRef<f64> den, f64 w, f64 ts = 0.0) noexcept;
 
+/// Evaluate SISO transfer function `H(s)` directly at complex point `s`.
+[[nodiscard]] Result<c64> evalfr_tf_s(ArrayRef<f64> num, ArrayRef<f64> den, c64 s) noexcept;
+
+/// Evaluate MIMO state-space `H(s) = C * (s*I - A)^{-1} * B + D` (`ny x nu` column-major) at complex `s`.
+[[nodiscard]] Error evalfr_ss_s(
+    MatRef<f64> a,
+    MatRef<f64> b,
+    MatRef<f64> c,
+    MatRef<f64> d,
+    c64 s,
+    MutMatRef<c64> h_out,
+    Allocator* alloc = nullptr
+);
+
 /// Batch frequency response `H(w[i])` for a SISO transfer function.
 [[nodiscard]] Error freqresp_tf(
     ArrayRef<f64> num,
@@ -509,6 +770,31 @@ struct StepInfo {
     ArrayRef<f64> w,
     f64 ts,
     MutArrayRef<c64> h_out
+) noexcept;
+
+/// Batch MIMO state-space frequency response into `[ny, nu, nw]` volume `h_out`.
+[[nodiscard]] Error freqresp_ss(
+    MatRef<f64> a,
+    MatRef<f64> b,
+    MatRef<f64> c,
+    MatRef<f64> d,
+    ArrayRef<f64> w,
+    f64 ts,
+    keel::MutVolRef<c64> h_out,
+    Allocator* alloc = nullptr
+);
+
+[[nodiscard]] Error bode_from_freqresp(
+    keel::VolRef<c64> h,
+    keel::MutVolRef<f64> mag_out,
+    keel::MutVolRef<f64> phase_deg_out,
+    Allocator* alloc = nullptr
+);
+
+[[nodiscard]] Error nyquist_from_freqresp(
+    keel::VolRef<c64> h,
+    keel::MutVolRef<f64> re_out,
+    keel::MutVolRef<f64> im_out
 ) noexcept;
 
 /// Default log-spaced frequency grid spanning ~2 decades around pole/zero magnitudes
@@ -570,6 +856,14 @@ struct MarginResult {
     Allocator* alloc = nullptr
 );
 
+/// Worst-case gain/phase margin and crossover frequencies directly from transfer function `(num, den)`.
+[[nodiscard]] Result<MarginResult> margin_tf(
+    ArrayRef<f64> num,
+    ArrayRef<f64> den,
+    f64 ts = 0.0,
+    Allocator* alloc = nullptr
+);
+
 struct AllMarginResult {
     Array<f64> gain_margin;
     Array<f64> gm_frequency;
@@ -595,6 +889,17 @@ struct AllMarginResult {
     ArrayRef<f64> den,
     Allocator* alloc = nullptr
 );
+[[nodiscard]] Result<AllMarginResult> allmargin_tf(
+    ArrayRef<f64> num,
+    ArrayRef<f64> den,
+    f64 ts,
+    Allocator* alloc = nullptr
+);
+
+struct HinfNormResult {
+    f64 norm = 0.0;
+    f64 fpeak = 0.0;
+};
 
 /// H-infinity norm `||G||_inf` via Bruinsma-Steinbuch Hamiltonian bisection (continuous or discrete).
 [[nodiscard]] Result<f64> hinfnorm(
@@ -603,6 +908,15 @@ struct AllMarginResult {
     MatRef<f64> c,
     MatRef<f64> d,
     bool discrete = false,
+    Allocator* alloc = nullptr
+);
+[[nodiscard]] Result<HinfNormResult> hinfnorm_peak(
+    MatRef<f64> a,
+    MatRef<f64> b,
+    MatRef<f64> c,
+    MatRef<f64> d,
+    bool discrete = false,
+    f64 tol = 1e-6,
     Allocator* alloc = nullptr
 );
 

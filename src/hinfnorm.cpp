@@ -118,9 +118,11 @@ Result<bool> has_imag_eig(
     usize p,
     f64 gamma,
     f64 sig_d,
-    Allocator* alloc
+    Allocator* alloc,
+    f64* w_peak_out = nullptr
 ) {
     if (gamma <= sig_d * (1.0 + 1e-12)) {
+        if (w_peak_out) *w_peak_out = Limits<f64>::infinity();
         return true;
     }
     ArenaTemp scratch = keel::get_scratch(alloc);
@@ -188,24 +190,34 @@ Result<bool> has_imag_eig(
         scale = keel::max(scale, keel::abs(ev[i]));
     }
     const f64 tol = 1e-8 * scale;
+    bool found = false;
+    f64 best_im = 0.0;
     for (usize i = 0; i < ev.size(); ++i) {
         if (keel::abs(ev[i].real()) < tol && keel::abs(ev[i].imag()) > tol) {
-            return true;
+            found = true;
+            best_im = keel::max(best_im, keel::abs(ev[i].imag()));
         }
     }
-    return false;
+    if (found && w_peak_out) {
+        *w_peak_out = best_im;
+    }
+    return found;
 }
 
 } // namespace
 
-Result<f64> hinfnorm(
+Result<HinfNormResult> hinfnorm_peak(
     MatRef<f64> a_in,
     MatRef<f64> b_in,
     MatRef<f64> c_in,
     MatRef<f64> d_in,
     bool discrete,
+    f64 tol,
     Allocator* alloc
 ) {
+    if (!keel::is_finite(tol) || tol <= 0.0) {
+        return Error{ErrorCode::InvalidArgument};
+    }
     usize n = 0, m = 0, p = 0;
     if (!detail::resolve_ss_dims(a_in, b_in, c_in, d_in, n, m, p, true)) {
         return Error{ErrorCode::InvalidArgument};
@@ -231,7 +243,7 @@ Result<f64> hinfnorm(
 
     KEEL_TRY_ASSIGN(f64 sig_d, sigma_max(d.as_ref(), p, m, sa));
     if (n == 0) {
-        return sig_d;
+        return HinfNormResult{sig_d, 0.0};
     }
 
     Array<f64> a = Array<f64>::from(ArrayRef<f64>(a_in.data(), n * n), sa);
@@ -245,7 +257,7 @@ Result<f64> hinfnorm(
             max_abs = keel::max(max_abs, keel::abs(ev[i]));
         }
         if (max_abs >= 1.0 - 1e-9) {
-            return inf;
+            return HinfNormResult{inf, Limits<f64>::quiet_nan()};
         }
 
         // Isometric bilinear transform z = (1 + s) / (1 - s).
@@ -257,7 +269,7 @@ Result<f64> hinfnorm(
         }
         Array<f64> mi(sa);
         if (!invert_mat(mat_m.as_ref(), n, mi, sa)) {
-            return inf;
+            return HinfNormResult{inf, Limits<f64>::quiet_nan()};
         }
         KEEL_TRY_ASSIGN(Array<f64> ac, mul_mat(a_minus_i.as_ref(), n, n, mi.as_ref(), n, sa));
         KEEL_TRY_ASSIGN(Array<f64> mi_b, mul_mat(mi.as_ref(), n, n, b.as_ref(), m, sa));
@@ -280,12 +292,13 @@ Result<f64> hinfnorm(
             max_re = keel::max(max_re, ev[i].real());
         }
         if (max_re >= -1e-9) {
-            return inf;
+            return HinfNormResult{inf, Limits<f64>::quiet_nan()};
         }
     }
 
     // Lower bracket from max(sigma_max(D), sigma_max(G(0))).
     f64 lb = sig_d;
+    f64 best_w = 0.0;
     {
         Array<f64> ai(sa);
         if (invert_mat(a.as_ref(), n, ai, sa)) {
@@ -311,28 +324,54 @@ Result<f64> hinfnorm(
         if (!has_im) break;
         hi *= 2.0;
         if (++grow > 80) {
-            return inf;
+            return HinfNormResult{inf, Limits<f64>::quiet_nan()};
         }
     }
 
+    const f64 eff_tol = keel::min(tol, 1e-11);
     for (i32 it = 0; it < 200; ++it) {
         const f64 mid = 0.5 * (lo + hi);
         if (mid <= lo || mid >= hi) {
             break;
         }
+        f64 w_mid = 0.0;
         KEEL_TRY_ASSIGN(const bool has_im,
                         has_imag_eig(a.as_ref(), b.as_ref(), c.as_ref(), d.as_ref(), n, m, p, mid,
-                                     sig_d, sa));
+                                     sig_d, sa, &w_mid));
         if (has_im) {
             lo = mid;
+            best_w = w_mid;
         } else {
             hi = mid;
         }
-        if (hi - lo <= 1e-12 * (1.0 + hi)) {
+        if (hi - lo <= eff_tol * (1.0 + hi)) {
             break;
         }
     }
-    return 0.5 * (lo + hi);
+    if (best_w == 0.0) {
+        f64 w_probe = 0.0;
+        const bool hit = has_imag_eig(a.as_ref(), b.as_ref(), c.as_ref(), d.as_ref(), n, m, p,
+                                      lo * (1.0 - 1e-10), sig_d, sa, &w_probe)
+                             .value_or(false);
+        if (hit && keel::is_finite(w_probe)) {
+            best_w = w_probe;
+        }
+    }
+    const f64 norm_val = 0.5 * (lo + hi);
+    const f64 fpeak = discrete ? (2.0 * keel::atan(best_w)) : best_w;
+    return HinfNormResult{norm_val, fpeak};
+}
+
+Result<f64> hinfnorm(
+    MatRef<f64> a_in,
+    MatRef<f64> b_in,
+    MatRef<f64> c_in,
+    MatRef<f64> d_in,
+    bool discrete,
+    Allocator* alloc
+) {
+    KEEL_TRY_ASSIGN(const HinfNormResult res, hinfnorm_peak(a_in, b_in, c_in, d_in, discrete, 1e-6, alloc));
+    return res.norm;
 }
 
 } // namespace stem::control

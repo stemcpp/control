@@ -304,7 +304,7 @@ Error simulate_siso(
     return Error::ok();
 }
 
-Error simulate_mimo(
+Error simulate_mimo_ex(
     MatRef<f64> a,
     MatRef<f64> b,
     MatRef<f64> c,
@@ -315,6 +315,7 @@ Error simulate_mimo(
     ArrayRef<f64> x0,
     MutMatRef<f64> y_out,
     MutMatRef<f64> x_traj_out,
+    bool use_foh,
     Allocator* alloc
 ) {
     const usize n_steps = t.size();
@@ -359,10 +360,22 @@ Error simulate_mimo(
     Array<f64> ad(n * n, 0.0, sa);
     Array<f64> b0(n * nu, 0.0, sa);
     Array<f64> b1(n * nu, 0.0, sa);
+    auto prep_step = [&](f64 step_dt) -> Error {
+        if (use_foh) {
+            return foh_mimo_step(a, b, n, nu, step_dt, ad.as_mut_ref(), b0.as_mut_ref(), b1.as_mut_ref(), sa);
+        }
+        for (usize i = 0; i < n * nu; ++i) b1[i] = 0.0;
+        if (nu == 0) {
+            Array<f64> bz(n, 0.0, sa);
+            Array<f64> bdz(n, 0.0, sa);
+            return c2d_zoh(a, MatRef<f64>(bz.as_ref(), n, 1), step_dt,
+                           MutMatRef<f64>(ad.as_mut_ref(), n, n), MutMatRef<f64>(bdz.as_mut_ref(), n, 1), sa);
+        }
+        return c2d_zoh(a, b, step_dt,
+                       MutMatRef<f64>(ad.as_mut_ref(), n, n), MutMatRef<f64>(b0.as_mut_ref(), n, nu), sa);
+    };
     if (ts <= 0.0 && uniform && dt > 0.0 && n > 0) {
-        const Error err =
-            foh_mimo_step(a, b, n, nu, dt, ad.as_mut_ref(), b0.as_mut_ref(), b1.as_mut_ref(), sa);
-        if (!err.is_ok()) return err;
+        KEEL_TRY(prep_step(dt));
     }
 
     for (usize k = 0; k < n_steps; ++k) {
@@ -398,18 +411,7 @@ Error simulate_mimo(
                 }
             } else {
                 if (!uniform) {
-                    const Error err = foh_mimo_step(
-                        a,
-                        b,
-                        n,
-                        nu,
-                        t[k + 1] - t[k],
-                        ad.as_mut_ref(),
-                        b0.as_mut_ref(),
-                        b1.as_mut_ref(),
-                        sa
-                    );
-                    if (!err.is_ok()) return err;
+                    KEEL_TRY(prep_step(t[k + 1] - t[k]));
                 }
                 for (usize i = 0; i < n; ++i) {
                     f64 s = 0.0;
@@ -428,9 +430,129 @@ Error simulate_mimo(
     return Error::ok();
 }
 
-Result<StepInfo> step_info(ArrayRef<f64> t, ArrayRef<f64> y) noexcept {
+Error simulate_mimo(
+    MatRef<f64> a,
+    MatRef<f64> b,
+    MatRef<f64> c,
+    MatRef<f64> d,
+    f64 ts,
+    ArrayRef<f64> t,
+    MatRef<f64> u,
+    ArrayRef<f64> x0,
+    MutMatRef<f64> y_out,
+    MutMatRef<f64> x_traj_out,
+    Allocator* alloc
+) {
+    return simulate_mimo_ex(a, b, c, d, ts, t, u, x0, y_out, x_traj_out, true, alloc);
+}
+
+Error simulate_siso_foh(
+    MatRef<f64> a,
+    ArrayRef<f64> b,
+    ArrayRef<f64> c,
+    f64 d,
+    f64 ts,
+    ArrayRef<f64> t,
+    ArrayRef<f64> u,
+    ArrayRef<f64> x0,
+    MutArrayRef<f64> y_out,
+    MutMatRef<f64> x_traj_out,
+    Allocator* alloc
+) {
+    const usize n = a.rows();
+    const usize n_steps = t.size();
+    return simulate_mimo_ex(
+        a,
+        n > 0 ? MatRef<f64>(b.slice(0, n), n, 1) : MatRef<f64>{},
+        n > 0 ? MatRef<f64>(c.slice(0, n), 1, n) : MatRef<f64>{},
+        MatRef<f64>(ArrayRef<f64>(&d, 1), 1, 1),
+        ts, t,
+        MatRef<f64>(u.slice(0, n_steps), n_steps, 1),
+        x0,
+        MutMatRef<f64>(y_out.slice(0, n_steps), n_steps, 1),
+        x_traj_out, true, alloc
+    );
+}
+
+Error simulate_mimo_step_impulse(
+    MatRef<f64> a,
+    MatRef<f64> b,
+    MatRef<f64> c,
+    MatRef<f64> d,
+    f64 ts,
+    ArrayRef<f64> t,
+    bool is_impulse,
+    keel::MutVolRef<f64> y_out,
+    keel::MutVolRef<f64> x_out,
+    Allocator* alloc
+) {
+    usize n = 0, nu = 0, ny = 0;
+    if (!detail::resolve_ss_dims(a, b, c, d, n, nu, ny, true)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    const usize n_steps = t.size();
+    if (y_out.extent(0) != n_steps || y_out.extent(1) != ny || y_out.extent(2) != nu) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    const bool want_x = !x_out.empty();
+    if (want_x && (n == 0 || x_out.extent(0) != n_steps || x_out.extent(1) != n || x_out.extent(2) != nu)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    if (n_steps == 0 || ny == 0 || nu == 0) {
+        return Error::ok();
+    }
+
+    ArenaTemp scratch = keel::get_scratch(alloc);
+    Allocator* sa = scratch.allocator();
+    Array<f64> u_col(n_steps, is_impulse ? 0.0 : 1.0, sa);
+    if (is_impulse && ts > 0.0) {
+        u_col[0] = 1.0 / ts;
+    }
+    Array<f64> d_col(ny, 0.0, sa);
+    Array<f64> b_col(n, 0.0, sa);
+    Array<f64> x0(n, 0.0, sa);
+
+    const usize y_page = n_steps * ny;
+    const usize x_page = n_steps * n;
+    for (usize iu = 0; iu < nu; ++iu) {
+        for (usize i = 0; i < n; ++i) {
+            b_col[i] = b.empty() ? 0.0 : b(i, iu);
+            x0[i] = (is_impulse && ts <= 0.0) ? b_col[i] : 0.0;
+        }
+        for (usize i = 0; i < ny; ++i) {
+            d_col[i] = d.empty() ? 0.0 : d(i, iu);
+        }
+        MutMatRef<f64> y_slice(MutArrayRef<f64>(y_out.data() + iu * y_page, y_page), n_steps, ny);
+        MutMatRef<f64> x_slice = want_x
+            ? MutMatRef<f64>(MutArrayRef<f64>(x_out.data() + iu * x_page, x_page), n_steps, n)
+            : MutMatRef<f64>{};
+        KEEL_TRY(simulate_mimo_ex(
+            a,
+            n > 0 ? MatRef<f64>(b_col.as_ref(), n, 1) : MatRef<f64>{},
+            (n > 0 && ny > 0) ? c : MatRef<f64>{},
+            MatRef<f64>(d_col.as_ref(), ny, 1),
+            ts, t,
+            MatRef<f64>(u_col.as_ref(), n_steps, 1),
+            x0.as_ref(), y_slice, x_slice, false, sa
+        ));
+    }
+    return Error::ok();
+}
+
+Result<StepInfo> step_info_ex(
+    ArrayRef<f64> t,
+    ArrayRef<f64> y,
+    const StepInfoOptions& opts
+) noexcept {
     const usize n = t.size();
-    if (n < 2 || y.size() != n) {
+    if (n < 2 || y.size() != n ||
+        !keel::is_finite(opts.rt_low) || !keel::is_finite(opts.rt_high) ||
+        !(opts.rt_low > 0.0 && opts.rt_low < opts.rt_high && opts.rt_high < 1.0) ||
+        !keel::is_finite(opts.settling_threshold) ||
+        !(opts.settling_threshold > 0.0 && opts.settling_threshold < 1.0)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    if (opts.has_y_final && !keel::is_finite(opts.y_final)) {
         return Error{ErrorCode::InvalidArgument};
     }
     for (usize i = 0; i < n; ++i) {
@@ -439,9 +561,10 @@ Result<StepInfo> step_info(ArrayRef<f64> t, ArrayRef<f64> y) noexcept {
         }
     }
 
-    const f64 yfinal = y[n - 1];
-    const f64 abs_yf = keel::abs(yfinal);
-    const f64 band = 0.02 * abs_yf;
+    const f64 y_init = y[0];
+    const f64 y_final = opts.has_y_final ? opts.y_final : y[n - 1];
+    const f64 dy = y_final - y_init;
+    const f64 abs_dy = keel::abs(dy);
 
     // Peak & peak time.
     f64 peak = keel::abs(y[0]);
@@ -457,96 +580,111 @@ Result<StepInfo> step_info(ArrayRef<f64> t, ArrayRef<f64> y) noexcept {
     // Overshoot & undershoot.
     f64 overshoot = 0.0;
     f64 undershoot = 0.0;
-    if (yfinal > 0.0) {
+    if (dy > 0.0) {
         f64 max_y = y[0];
         f64 min_y = 0.0;
         for (usize i = 0; i < n; ++i) {
             if (y[i] > max_y) max_y = y[i];
             if (y[i] < min_y) min_y = y[i];
         }
-        overshoot = keel::max(0.0, 100.0 * (max_y - yfinal) / yfinal);
-        undershoot = keel::max(0.0, 100.0 * (-min_y) / yfinal);
-    } else if (yfinal < 0.0) {
+        overshoot = keel::max(0.0, 100.0 * (max_y - y_final) / dy);
+        if (y_final != 0.0) undershoot = keel::max(0.0, 100.0 * (-min_y) / keel::abs(y_final));
+    } else if (dy < 0.0) {
         f64 min_y = y[0];
         f64 max_y = 0.0;
         for (usize i = 0; i < n; ++i) {
             if (y[i] < min_y) min_y = y[i];
             if (y[i] > max_y) max_y = y[i];
         }
-        overshoot = keel::max(0.0, 100.0 * (min_y - yfinal) / yfinal);
-        undershoot = keel::max(0.0, 100.0 * max_y / (-yfinal));
+        overshoot = keel::max(0.0, 100.0 * (y_final - min_y) / (-dy));
+        if (y_final != 0.0) undershoot = keel::max(0.0, 100.0 * max_y / keel::abs(y_final));
     }
 
-    // Rise time: 10% -> 90% of yfinal.
+    // Rise time: rt_low -> rt_high of y_final - y_init.
     const f64 nan = Limits<f64>::quiet_nan();
     f64 rise_time = nan;
-    if (abs_yf > 0.0) {
-        const f64 y10 = 0.1 * yfinal;
-        const f64 y90 = 0.9 * yfinal;
-        f64 t10 = nan;
-        f64 t90 = nan;
+    f64 t_lo = nan;
+    f64 t_hi = nan;
+    if (abs_dy > 0.0) {
+        const f64 y_lo = y_init + opts.rt_low * dy;
+        const f64 y_hi = y_init + opts.rt_high * dy;
         for (usize i = 1; i < n; ++i) {
-            const f64 a = y[i - 1] - y10;
-            const f64 b = y[i] - y10;
-            if (keel::is_nan(t10)) {
-                if (a == 0.0) {
-                    t10 = t[i - 1];
-                } else if (b == 0.0) {
-                    t10 = t[i];
-                } else if ((a < 0.0) != (b < 0.0)) {
-                    const f64 frac = a / (a - b);
-                    t10 = t[i - 1] + frac * (t[i] - t[i - 1]);
-                }
+            const f64 a = y[i - 1] - y_lo;
+            const f64 b = y[i] - y_lo;
+            if (keel::is_nan(t_lo)) {
+                if (a == 0.0) t_lo = t[i - 1];
+                else if (b == 0.0) t_lo = t[i];
+                else if ((a < 0.0) != (b < 0.0)) t_lo = t[i - 1] + (a / (a - b)) * (t[i] - t[i - 1]);
             }
-            const f64 a9 = y[i - 1] - y90;
-            const f64 b9 = y[i] - y90;
+            const f64 a9 = y[i - 1] - y_hi;
+            const f64 b9 = y[i] - y_hi;
             if (a9 == 0.0) {
-                t90 = t[i - 1];
-                if (!keel::is_nan(t10)) break;
+                t_hi = t[i - 1];
+                if (!keel::is_nan(t_lo)) break;
             } else if (b9 == 0.0) {
-                t90 = t[i];
-                if (!keel::is_nan(t10)) break;
+                t_hi = t[i];
+                if (!keel::is_nan(t_lo)) break;
             } else if ((a9 < 0.0) != (b9 < 0.0)) {
-                const f64 frac = a9 / (a9 - b9);
-                t90 = t[i - 1] + frac * (t[i] - t[i - 1]);
-                if (!keel::is_nan(t10)) {
-                    break;
-                }
+                t_hi = t[i - 1] + (a9 / (a9 - b9)) * (t[i] - t[i - 1]);
+                if (!keel::is_nan(t_lo)) break;
             }
         }
-        if (!keel::is_nan(t10) && !keel::is_nan(t90)) {
-            rise_time = t90 - t10;
+        if (!keel::is_nan(t_lo) && !keel::is_nan(t_hi)) {
+            rise_time = t_hi - t_lo;
         }
     }
 
-    // Settling time (2% of |yfinal|).
-    f64 settling_time = 0.0;
-    for (usize i = 0; i < n; ++i) {
-        if (keel::abs(y[i] - yfinal) > band) {
-            settling_time = t[i];
+    // Settling and transient times (interpolated last crossing of threshold band).
+    const auto interp_last_out = [&](f64 threshold_band) -> f64 {
+        usize last_out = n;
+        for (usize i = n; i-- > 0;) {
+            if (keel::abs(y[i] - y_final) > threshold_band) {
+                last_out = i;
+                break;
+            }
         }
-    }
+        if (last_out >= n) {
+            return 0.0;
+        }
+        if (last_out + 1 < n) {
+            const f64 boundary = (y[last_out] >= y_final) ? (y_final + threshold_band) : (y_final - threshold_band);
+            const f64 d0 = y[last_out] - boundary;
+            const f64 d1 = y[last_out + 1] - boundary;
+            if ((d0 < 0.0) != (d1 < 0.0) || d1 == 0.0) {
+                const f64 frac = d0 / (d0 - d1);
+                return t[last_out] + frac * (t[last_out + 1] - t[last_out]);
+            }
+        }
+        return t[last_out];
+    };
 
-    // Transient time (2% of peak deviation max|y - yfinal|).
+    const f64 band = opts.settling_threshold * abs_dy;
+    const f64 settling_time = interp_last_out(band);
+
+    // Transient time (threshold of peak deviation max|y - y_final|).
     f64 peak_dev = 0.0;
     for (usize i = 0; i < n; ++i) {
-        peak_dev = keel::max(peak_dev, keel::abs(y[i] - yfinal));
+        peak_dev = keel::max(peak_dev, keel::abs(y[i] - y_final));
     }
-    const f64 trans_band = 0.02 * peak_dev;
-    f64 transient_time = 0.0;
-    for (usize i = 0; i < n; ++i) {
-        if (keel::abs(y[i] - yfinal) > trans_band) {
-            transient_time = t[i];
-        }
-    }
+    const f64 trans_band = opts.settling_threshold * peak_dev;
+    const f64 transient_time = interp_last_out(trans_band);
 
-    // Min/max after settling.
-    f64 s_min = yfinal;
-    f64 s_max = yfinal;
-    for (usize i = 0; i < n; ++i) {
-        if (t[i] >= settling_time) {
-            s_min = keel::min(s_min, y[i]);
-            s_max = keel::max(s_max, y[i]);
+    // Min/max after first crossing rt_high (t_hi).
+    f64 s_min = y_final;
+    f64 s_max = y_final;
+    if (!keel::is_nan(t_hi)) {
+        bool any_after = false;
+        for (usize i = 0; i < n; ++i) {
+            if (t[i] >= t_hi) {
+                if (!any_after) {
+                    s_min = y[i];
+                    s_max = y[i];
+                    any_after = true;
+                } else {
+                    s_min = keel::min(s_min, y[i]);
+                    s_max = keel::max(s_max, y[i]);
+                }
+            }
         }
     }
 
@@ -561,6 +699,10 @@ Result<StepInfo> step_info(ArrayRef<f64> t, ArrayRef<f64> y) noexcept {
     out.peak = peak;
     out.peak_time = peak_time;
     return out;
+}
+
+Result<StepInfo> step_info(ArrayRef<f64> t, ArrayRef<f64> y) noexcept {
+    return step_info_ex(t, y, StepInfoOptions{});
 }
 
 Error simulate_siso_complex(

@@ -494,4 +494,223 @@ Error dare_with_poles(MatRef<f64> a, MatRef<f64> b, MatRef<f64> q, MatRef<f64> r
     return Error::ok();
 }
 
+namespace {
+
+Error solve_general_riccati_transform(
+    MatRef<f64> a, MatRef<f64> b, MatRef<f64> q, MatRef<f64> r,
+    MatRef<f64> s, MatRef<f64> e, bool discrete,
+    MutMatRef<f64> x_out, MutMatRef<f64> g_out, MutArrayRef<c64> l_out,
+    Allocator* alloc
+) {
+    const usize n = a.rows();
+    const usize m = r.rows();
+    if (a.cols() != n || r.cols() != m || q.rows() != n || q.cols() != n ||
+        x_out.rows() != n || x_out.cols() != n ||
+        (!g_out.empty() && (g_out.rows() != m || g_out.cols() != n)) ||
+        (!s.empty() && (s.rows() != n || s.cols() != m)) ||
+        (!e.empty() && (e.rows() != n || e.cols() != n))) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    if (m > 0 && (b.rows() != n || b.cols() != m)) return Error{ErrorCode::InvalidArgument};
+    if (!detail::all_finite_mat(a) || !detail::all_finite_mat(b) || !detail::all_finite_mat(q) ||
+        !detail::all_finite_mat(r) || !detail::all_finite_mat(s) || !detail::all_finite_mat(e)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    if (n == 0u) return Error::ok();
+    if (s.empty() && e.empty()) {
+        return discrete ? dare_with_poles(a, b, q, r, x_out, g_out, l_out, alloc)
+                        : care_with_poles(a, b, q, r, x_out, g_out, l_out, alloc);
+    }
+
+    ArenaTemp scratch = keel::get_scratch(alloc);
+    Allocator* sa = scratch.allocator();
+
+    Array<f64> a_s = Array<f64>::from(ArrayRef<f64>(a.data(), n * n), sa);
+    Array<f64> b_s = (m > 0) ? Array<f64>::from(ArrayRef<f64>(b.data(), n * m), sa) : Array<f64>(sa);
+    Array<f64> q_s = Array<f64>::from(ArrayRef<f64>(q.data(), n * n), sa);
+
+    if (!s.empty() && m > 0) {
+        // rinv_st = R^{-1} * S^T  (m x n)
+        Array<f64> st(m * n, 0.0, sa);
+        for (usize j = 0; j < n; ++j) {
+            for (usize i = 0; i < m; ++i) st[j * m + i] = s(j, i);
+        }
+        Array<f64> r_lu = Array<f64>::from(ArrayRef<f64>(r.data(), m * m), sa);
+        if (!detail::solve_square_in_place(
+                MutMatRef<f64>(r_lu.as_mut_ref(), m, m),
+                MutMatRef<f64>(st.as_mut_ref(), m, n), sa).is_ok()) {
+            return Error{ErrorCode::Singular, 1};
+        }
+        // A_s -= B * rinv_st, Q_s -= S * rinv_st
+        Array<f64> brs(n * n, 0.0, sa);
+        Array<f64> srs(n * n, 0.0, sa);
+        KEEL_TRY(keel::linalg::matmul(b, MatRef<f64>(st.as_ref(), m, n), MutMatRef<f64>(brs.as_mut_ref(), n, n)));
+        KEEL_TRY(keel::linalg::matmul(s, MatRef<f64>(st.as_ref(), m, n), MutMatRef<f64>(srs.as_mut_ref(), n, n)));
+        for (usize i = 0; i < n * n; ++i) {
+            a_s[i] -= brs[i];
+            q_s[i] -= srs[i];
+        }
+        for (usize j = 0; j < n; ++j) {
+            for (usize i = j + 1; i < n; ++i) {
+                const f64 sym = 0.5 * (q_s[j * n + i] + q_s[i * n + j]);
+                q_s[j * n + i] = sym;
+                q_s[i * n + j] = sym;
+            }
+        }
+    }
+
+    Array<f64> e_inv(e.empty() ? 0 : (n * n), 0.0, sa);
+    if (!e.empty()) {
+        if (!detail::invert_square(e, MutMatRef<f64>(e_inv.as_mut_ref(), n, n), sa).is_ok()) {
+            return Error{ErrorCode::Singular};
+        }
+        Array<f64> a_eff(n * n, 0.0, sa);
+        KEEL_TRY(keel::linalg::matmul(
+            MatRef<f64>(e_inv.as_ref(), n, n), MatRef<f64>(a_s.as_ref(), n, n),
+            MutMatRef<f64>(a_eff.as_mut_ref(), n, n)));
+        a_s = keel::move(a_eff);
+        if (m > 0) {
+            Array<f64> b_eff(n * m, 0.0, sa);
+            KEEL_TRY(keel::linalg::matmul(
+                MatRef<f64>(e_inv.as_ref(), n, n), MatRef<f64>(b_s.as_ref(), n, m),
+                MutMatRef<f64>(b_eff.as_mut_ref(), n, m)));
+            b_s = keel::move(b_eff);
+        }
+    }
+
+    Array<f64> x_e(n * n, 0.0, sa);
+    Array<f64> g_tmp(m * n, 0.0, sa);
+    const MatRef<f64> a1(a_s.as_ref(), n, n);
+    const MatRef<f64> b1 = (m > 0) ? MatRef<f64>(b_s.as_ref(), n, m) : MatRef<f64>{};
+    const MatRef<f64> q1(q_s.as_ref(), n, n);
+    const Error st = discrete
+        ? dare_with_poles(a1, b1, q1, r, MutMatRef<f64>(x_e.as_mut_ref(), n, n),
+                          MutMatRef<f64>(g_tmp.as_mut_ref(), m, n), l_out, sa)
+        : care_with_poles(a1, b1, q1, r, MutMatRef<f64>(x_e.as_mut_ref(), n, n),
+                          MutMatRef<f64>(g_tmp.as_mut_ref(), m, n), l_out, sa);
+    if (!st.is_ok()) return st;
+
+    if (!e.empty()) {
+        // X = E^{-T} * X_e * E^{-1}
+        Array<f64> xe_ei(n * n, 0.0, sa);
+        const MatRef<f64> ei_ref(e_inv.as_ref(), n, n);
+        KEEL_TRY(keel::linalg::matmul(
+            MatRef<f64>(x_e.as_ref(), n, n), ei_ref, MutMatRef<f64>(xe_ei.as_mut_ref(), n, n)));
+        KEEL_TRY(keel::linalg::matmul(
+            ei_ref, keel::linalg::MatrixTranspose::Trans,
+            MatRef<f64>(xe_ei.as_ref(), n, n), keel::linalg::MatrixTranspose::NoTrans, x_out));
+        for (usize j = 0; j < n; ++j) {
+            for (usize i = j + 1; i < n; ++i) {
+                const f64 sym = 0.5 * (x_out(i, j) + x_out(j, i));
+                x_out(i, j) = sym;
+                x_out(j, i) = sym;
+            }
+        }
+    } else {
+        for (usize j = 0; j < n; ++j) {
+            for (usize i = 0; i < n; ++i) x_out(i, j) = x_e[j * n + i];
+        }
+    }
+
+    if (m > 0 && (!g_out.empty() || !l_out.empty())) {
+        // Recover G directly from (X, A, B, R, S, E)
+        Array<f64> gain(m * n, 0.0, sa);
+        Array<f64> bt_x(m * n, 0.0, sa);
+        KEEL_TRY(keel::linalg::matmul(
+            b, keel::linalg::MatrixTranspose::Trans, x_out.as_ref(), keel::linalg::MatrixTranspose::NoTrans,
+            MutMatRef<f64>(bt_x.as_mut_ref(), m, n)));
+        if (discrete) {
+            Array<f64> rhs(m * n, 0.0, sa);
+            KEEL_TRY(keel::linalg::matmul(
+                MatRef<f64>(bt_x.as_ref(), m, n), a, MutMatRef<f64>(rhs.as_mut_ref(), m, n)));
+            if (!s.empty()) {
+                for (usize j = 0; j < n; ++j) {
+                    for (usize i = 0; i < m; ++i) rhs[j * m + i] += s(j, i);
+                }
+            }
+            Array<f64> xb(n * m, 0.0, sa);
+            Array<f64> lhs(m * m, 0.0, sa);
+            KEEL_TRY(keel::linalg::matmul(x_out.as_ref(), b, MutMatRef<f64>(xb.as_mut_ref(), n, m)));
+            KEEL_TRY(keel::linalg::matmul(
+                b, keel::linalg::MatrixTranspose::Trans, MatRef<f64>(xb.as_ref(), n, m),
+                keel::linalg::MatrixTranspose::NoTrans, MutMatRef<f64>(lhs.as_mut_ref(), m, m)));
+            for (usize j = 0; j < m; ++j) {
+                for (usize i = 0; i < m; ++i) lhs[j * m + i] += r(i, j);
+            }
+            if (!detail::solve_square_in_place(
+                    MutMatRef<f64>(lhs.as_mut_ref(), m, m),
+                    MutMatRef<f64>(rhs.as_mut_ref(), m, n), sa).is_ok()) {
+                return Error{ErrorCode::Singular};
+            }
+            gain = keel::move(rhs);
+        } else {
+            Array<f64> rhs(m * n, 0.0, sa);
+            if (!e.empty()) {
+                KEEL_TRY(keel::linalg::matmul(
+                    MatRef<f64>(bt_x.as_ref(), m, n), e, MutMatRef<f64>(rhs.as_mut_ref(), m, n)));
+            } else {
+                rhs = keel::move(bt_x);
+            }
+            if (!s.empty()) {
+                for (usize j = 0; j < n; ++j) {
+                    for (usize i = 0; i < m; ++i) rhs[j * m + i] += s(j, i);
+                }
+            }
+            Array<f64> r_lu = Array<f64>::from(ArrayRef<f64>(r.data(), m * m), sa);
+            if (!detail::solve_square_in_place(
+                    MutMatRef<f64>(r_lu.as_mut_ref(), m, m),
+                    MutMatRef<f64>(rhs.as_mut_ref(), m, n), sa).is_ok()) {
+                return Error{ErrorCode::Singular, 1};
+            }
+            gain = keel::move(rhs);
+        }
+        if (!g_out.empty()) {
+            for (usize j = 0; j < n; ++j) {
+                for (usize i = 0; i < m; ++i) g_out(i, j) = gain[j * m + i];
+            }
+        }
+        if (!l_out.empty()) {
+            Array<f64> bg(n * n, 0.0, sa);
+            KEEL_TRY(keel::linalg::matmul(
+                b, MatRef<f64>(gain.as_ref(), m, n), MutMatRef<f64>(bg.as_mut_ref(), n, n)));
+            Array<f64> acl(n * n, 0.0, sa);
+            for (usize i = 0; i < n * n; ++i) acl[i] = a.data()[i] - bg[i];
+            if (!e.empty()) {
+                Array<f64> e_acl(n * n, 0.0, sa);
+                KEEL_TRY(keel::linalg::matmul(
+                    MatRef<f64>(e_inv.as_ref(), n, n), MatRef<f64>(acl.as_ref(), n, n),
+                    MutMatRef<f64>(e_acl.as_mut_ref(), n, n)));
+                acl = keel::move(e_acl);
+            }
+            Array<f64> cp(n + 1u, 0.0, sa);
+            KEEL_TRY(char_poly(MatRef<f64>(acl.as_ref(), n, n), cp.as_mut_ref(), sa));
+            KEEL_TRY_ASSIGN(Array<c64> rts, stem::poly::roots(cp.as_ref(), sa));
+            const usize nr = keel::min(n, rts.size());
+            for (usize i = 0; i < nr; ++i) l_out[i] = rts[i];
+            for (usize i = nr; i < n; ++i) l_out[i] = c64(0.0, 0.0);
+        }
+    }
+    return Error::ok();
+}
+
+} // namespace
+
+Error care_general(
+    MatRef<f64> a, MatRef<f64> b, MatRef<f64> q, MatRef<f64> r,
+    MatRef<f64> s, MatRef<f64> e,
+    MutMatRef<f64> x_out, MutMatRef<f64> g_out, MutArrayRef<c64> l_out,
+    Allocator* alloc
+) {
+    return solve_general_riccati_transform(a, b, q, r, s, e, false, x_out, g_out, l_out, alloc);
+}
+
+Error dare_general(
+    MatRef<f64> a, MatRef<f64> b, MatRef<f64> q, MatRef<f64> r,
+    MatRef<f64> s, MatRef<f64> e,
+    MutMatRef<f64> x_out, MutMatRef<f64> g_out, MutArrayRef<c64> l_out,
+    Allocator* alloc
+) {
+    return solve_general_riccati_transform(a, b, q, r, s, e, true, x_out, g_out, l_out, alloc);
+}
+
 } // namespace stem::control
