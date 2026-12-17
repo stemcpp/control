@@ -829,7 +829,7 @@ struct StepInfoOptions {
 ) noexcept;
 
 /// Evans root locus of `den(s) + k * num(s) = 0` for gains `k` (length `K`).
-/// Writes `K x n` column-major roots into `roots_out` where `n = stripped_den.size() - 1`.
+/// Writes `n x K` column-major roots into `roots_out` where `n = stripped_den.size() - 1`.
 [[nodiscard]] Error rlocus_tf(
     ArrayRef<f64> num,
     ArrayRef<f64> den,

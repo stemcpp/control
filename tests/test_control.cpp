@@ -346,7 +346,7 @@ void test_freq_margins_and_hinfnorm() {
     // Root locus for 1/(s+1) with k = {0, 1, 2} -> poles at {-1, -2, -3}
     const f64 n1[1] = {1.0}, d1[2] = {1.0, 1.0}, ks[3] = {0.0, 1.0, 2.0};
     c64 rts[3]{};
-    CHECK(ctl::rlocus_tf(n1, d1, ks, mut_mat(rts, 3, 1)).is_ok());
+    CHECK(ctl::rlocus_tf(n1, d1, ks, mut_mat(rts, 1, 3)).is_ok());
     CHECK_NEAR(rts[0].real(), -1.0, 1e-10);
     CHECK_NEAR(rts[1].real(), -2.0, 1e-10);
     CHECK_NEAR(rts[2].real(), -3.0, 1e-10);
